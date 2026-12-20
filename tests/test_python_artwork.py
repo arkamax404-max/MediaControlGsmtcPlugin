@@ -31,9 +31,11 @@ from bridge_client import (  # noqa: E402
 from now_playing_action import (  # noqa: E402
     ACTION_UUID,
     AUDIO_ACTIONS,
+    DEFAULT_AUDIO_DEVICE,
     DEFAULT_AUDIO_ICON_COLOR,
     DEFAULT_BADGE_COLOR,
     DEFAULT_NOW_PLAYING_ACCENT_COLOR,
+    AudioDevice,
     AudioSource,
     DISPLAY_ACTION_UUIDS,
     MOSAIC_ACTIONS,
@@ -48,6 +50,8 @@ from now_playing_action import (  # noqa: E402
     RenderRequest,
     audio_icon_data_uri,
     artwork_tile_data_uri,
+    normalize_audio_devices,
+    normalize_audio_device,
     normalize_audio_icon_color,
     normalize_badge_color,
     normalize_media_snapshot,
@@ -823,6 +827,170 @@ console.log(JSON.stringify({
         self.assertEqual(model.context("spotify").icon_color, "#123456")
         self.assertEqual(model.render(changed, snapshot).image,
                          mute_toggle_data_uri("Muted", True, "#123456"))
+
+    def test_audio_device_normalizer_matches_bridge_contract(self):
+        self.assertEqual(DEFAULT_AUDIO_DEVICE, "")
+        self.assertEqual(normalize_audio_device(None), "")
+        self.assertEqual(normalize_audio_device(""), "")
+        self.assertEqual(normalize_audio_device("  dev-1  "), "dev-1")
+        self.assertEqual(normalize_audio_device(
+            "{0.0.0.00000000}.{some_guid}"), "{0.0.0.00000000}.{some_guid}",
+            "device ids are opaque strings")
+        self.assertEqual(normalize_audio_device("d" * 256), "d" * 256)
+        for invalid in ("d" * 257, "a/b", "a\\b", "a\x01b", " ", "\t\n",
+                        1, [], {}, True, b"device"):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(normalize_audio_device(invalid))
+
+    def test_audio_devices_normalize_cap_dedupe_and_skip_invalid(self):
+        raw = [
+            {"device": " dev-1 ", "label": "Speakers", "is_default": True},
+            {"device": "dev-1", "label": "Duplicate"},
+            {"device": "", "label": "Empty device"},
+            {"device": "dev-2", "label": ""},
+            {"device": "bad/dev", "label": "Slash"},
+            {"device": "dev-3"},
+            {"label": "No device"},
+            "not-a-mapping",
+            {"device": "dev-4", "label": "Headset", "is_default": 1},
+        ]
+        self.assertEqual(normalize_audio_devices(raw), (
+            AudioDevice("dev-1", "Speakers", True),
+            AudioDevice("dev-4", "Headset", False),
+        ))
+        for invalid in (None, "nope", {}, 7):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(normalize_audio_devices(invalid), ())
+        many = [{"device": f"dev-{index}", "label": f"D{index}"}
+                for index in range(20)]
+        normalized = normalize_audio_devices(many)
+        self.assertEqual(len(normalized), 16)
+        self.assertEqual(normalized[0], AudioDevice("dev-0", "D0", False))
+
+    def test_snapshot_parses_audio_devices_and_source_device_fields(self):
+        def state(**values):
+            return {"updated_at": NOW.isoformat(), "available": True, "is_playing": True,
+                    "title": "Track", "artist": "Artist", "artwork_id": ARTWORK_ID,
+                    **values}
+
+        payload = state(
+            audio_available=True, volume_percent=42,
+            audio_sources=[
+                {"device": "dev-1", "target": "system", "label": "System volume",
+                 "volume_percent": 80, "is_muted": True, "session_count": 1,
+                 "mixed": False},
+                {"target": "process:spotify.exe", "label": "spotify",
+                 "volume_percent": 25, "session_count": 1, "mixed": False},
+                {"device": "bad\\dev", "target": "system", "label": "Invalid",
+                 "volume_percent": 10, "session_count": 1, "mixed": False},
+            ],
+            audio_devices=[
+                {"device": "dev-1", "label": "Speakers", "is_default": True},
+                {"device": "dev-2", "label": "Headset", "is_default": False},
+            ],
+        )
+        snapshot = normalize_media_snapshot(payload, lambda: NOW)
+        self.assertEqual(snapshot.audio_devices, (
+            AudioDevice("dev-1", "Speakers", True),
+            AudioDevice("dev-2", "Headset", False),
+        ))
+        self.assertEqual(snapshot.audio_sources, (
+            AudioSource("system", "System volume", 80, True, 1, False, "dev-1"),
+            AudioSource("process:spotify.exe", "spotify", 25, False, 1, False, ""),
+        ), "sources with an invalid device id are skipped")
+        self.assertEqual(normalize_media_snapshot(state(), lambda: NOW).audio_devices, ())
+        self.assertEqual(unavailable_media_snapshot("offline").audio_devices, ())
+
+    def test_render_matches_sources_by_device_and_falls_back_to_default(self):
+        model = NowPlayingActionModel()
+        default_request = model.add({"uuid": MUTE_TOGGLE_UUID, "context": "default"})[0]
+        system_request = model.add({"uuid": MUTE_TOGGLE_UUID, "context": "system",
+                                    "param": {"audioTarget": "system"}})[0]
+        headset_request = model.add({"uuid": MUTE_TOGGLE_UUID, "context": "headset",
+                                     "param": {"audioTarget": "system",
+                                               "audioDevice": "dev-2"}})[0]
+        legacy_request = model.add({"uuid": MUTE_TOGGLE_UUID, "context": "legacy",
+                                    "param": {"audioTarget": "process:spotify.exe"}})[0]
+        tile = next(iter(MOSAIC_ACTIONS))
+        tile_request = model.add({"uuid": tile, "context": "tile",
+                                  "param": {"secondaryAction": "mute-toggle",
+                                            "audioTarget": "system"}})[0]
+        devices = (AudioDevice("dev-1", "Speakers", True),
+                   AudioDevice("dev-2", "Headset", False))
+        sources = (
+            AudioSource("system", "System volume", 80, True, 1, False, "dev-1"),
+            AudioSource("system", "System volume", 30, False, 1, False, "dev-2"),
+            AudioSource("process:spotify.exe", "spotify", 25, False, 1, False, "dev-1"),
+        )
+        snapshot = MediaSnapshot(True, True, True, "", "", ARTWORK_ID, "ready", True, 55,
+                                 False, False, sources, devices)
+        self.assertEqual(model.render(default_request, snapshot).image,
+                         mute_toggle_data_uri("25%", False),
+                         "an empty device resolves to the published default device")
+        self.assertEqual(model.render(system_request, snapshot).image,
+                         mute_toggle_data_uri("Muted", True))
+        self.assertEqual(model.render(headset_request, snapshot).image,
+                         mute_toggle_data_uri("30%", False))
+        bundle = parse_artwork_bundle(payload(), ARTWORK_ID)
+        tile_svg = base64.b64decode(
+            model.render(tile_request, snapshot, bundle).image.split(",", 1)[1]).decode("utf-8")
+        self.assertIn("M61 37a19 19 0 0 1 0 26M72 27a33 33 0 0 1 0 46", tile_svg,
+                      "the mosaic mute badge reads the default device muted state")
+        legacy = MediaSnapshot(True, True, True, "", "", None, "ready", True, 55, False,
+                               False, (AudioSource("process:spotify.exe", "spotify", 25,
+                                                   False, 1, False),))
+        self.assertEqual(model.render(legacy_request, legacy).image,
+                         mute_toggle_data_uri("25%", False),
+                         "legacy sources without a device field still match")
+        empty = MediaSnapshot(True, True, True, "", "", None, "ready", True, 55, True,
+                              False, ())
+        self.assertEqual(model.render(default_request, empty).image,
+                         mute_toggle_data_uri("Muted", True),
+                         "no published sources or devices falls back to the snapshot")
+        missing = MediaSnapshot(True, True, True, "", "", None, "ready", True, 55, False,
+                                False, (), devices)
+        self.assertEqual(model.render(headset_request, missing).image,
+                         mute_toggle_data_uri("No audio", False))
+        self.assertEqual(model.render(default_request, missing).image,
+                         mute_toggle_data_uri("No audio", False),
+                         "published devices without sources show no audio")
+
+    def test_audio_device_settings_and_event_resolution(self):
+        model = NowPlayingActionModel()
+        model.add({"uuid": "com.arkamax404.ulanzi.mediacontrol.volume-up",
+                   "context": "volume",
+                   "param": {"audioTarget": "system", "audioDevice": " dev-1 "}})
+        self.assertEqual(model.context("volume").audio_device, "dev-1")
+        self.assertEqual(model.audio_device_from_event({"context": "volume"}), "dev-1")
+        model.receive_settings({"context": "volume", "settings": {
+            "audioTarget": "system", "audioDevice": "dev-2"}})
+        self.assertEqual(model.context("volume").audio_device, "dev-2")
+        model.receive_settings({"context": "volume", "settings": {
+            "audioTarget": "system", "audioDevice": "bad/dev"}})
+        self.assertEqual(model.context("volume").audio_device, DEFAULT_AUDIO_DEVICE,
+                         "invalid devices fall back to the default device")
+        self.assertEqual(model.audio_device_from_event({"context": "volume"}), "")
+        invalid = model.add({"uuid": MUTE_TOGGLE_UUID, "context": "invalid",
+                             "param": {"audioDevice": "bad/dev"}})[0]
+        self.assertIsNotNone(invalid)
+        self.assertEqual(model.context("invalid").audio_device, DEFAULT_AUDIO_DEVICE)
+        tile = next(iter(MOSAIC_ACTIONS))
+        model.add({"uuid": tile, "context": "tile",
+                   "param": {"secondaryAction": "mute-toggle", "audioDevice": "dev-9"}})
+        self.assertEqual(model.context("tile").audio_device, DEFAULT_AUDIO_DEVICE,
+                         "mosaic actions always use the default device")
+        self.assertEqual(model.audio_device_from_event({"context": "tile"}), "")
+        model.receive_settings({"context": "tile", "settings": {"secondaryAction": "next"}})
+        self.assertIsNone(model.audio_device_from_event({"context": "tile"}))
+        model.add({"uuid": NEXT_UUID, "context": "next"})
+        model.add({"uuid": ACTION_UUID, "context": "cover"})
+        for context in ("next", "cover", "missing"):
+            with self.subTest(context=context):
+                self.assertIsNone(model.audio_device_from_event({"context": context}))
+        self.assertIsNone(model.audio_device_from_event("bad"))
+        self.assertEqual([view.audio_device for view in model.audio_contexts()],
+                         [DEFAULT_AUDIO_DEVICE, ""],
+                         "context views expose the resolved audio device")
 
     def test_audio_icon_color_is_canonical_bounded_and_context_local(self):
         self.assertEqual(normalize_audio_icon_color("#abcdef"), "#ABCDEF")

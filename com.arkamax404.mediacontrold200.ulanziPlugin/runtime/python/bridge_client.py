@@ -155,23 +155,28 @@ class BridgeClient:
         return False
 
     def execute(self, command: str, cancelled: Callable[[], bool] | None = None,
-                audio_target: str | None = None) -> BridgeResult:
+                audio_target: str | None = None,
+                audio_device: str | None = None) -> BridgeResult:
         if not self._claim_request(cancelled):
             return BridgeResult(command, "stopped")
         try:
-            return self._execute(command, audio_target)
+            return self._execute(command, audio_target, audio_device)
         finally:
             self._release_request()
 
-    def _execute(self, command: str, audio_target: str | None = None) -> BridgeResult:
+    def _execute(self, command: str, audio_target: str | None = None,
+                 audio_device: str | None = None) -> BridgeResult:
         if command not in COMMAND_PATHS:
             return BridgeResult(str(command), "unsupported")
         compatibility, token, instance_id, status_code, _version = self._compatibility()
         if compatibility != "compatible":
             return BridgeResult(command, compatibility, status_code)
-        body = ({"audio_target": audio_target}
-                if command in ("volume-up", "volume-down", "mute-toggle")
-                and audio_target is not None else {})
+        body = {}
+        if command in ("volume-up", "volume-down", "mute-toggle"):
+            if audio_target is not None:
+                body["audio_target"] = audio_target
+            if isinstance(audio_device, str) and audio_device:
+                body["audio_device"] = audio_device
         request = Request(
             self.origin + COMMAND_PATHS[command],
             data=json.dumps(body, ensure_ascii=False,

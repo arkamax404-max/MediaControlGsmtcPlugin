@@ -218,6 +218,44 @@ class UlanziRuntimeTests(unittest.TestCase):
         })
         self.assertFalse(runtime.progress_scheduler.worker_alive)
 
+    def test_runtime_configures_router_with_exact_resolver_callbacks(self):
+        api = FakeApi()
+        configured = []
+
+        class RecordingRouter:
+            def __init__(self):
+                self.client = object()
+
+            def start(self):
+                return True
+
+            def stop(self, _timeout=None):
+                return True
+
+            def handle_run(self, _event):
+                return False
+
+            def configure_runtime(self, *args):
+                configured.append(args)
+
+        router = RecordingRouter()
+        runtime = self.runtime_module.Runtime(lambda: api, router=router)
+        thread = threading.Thread(target=runtime.run,
+                                  args=(self.runtime_module.parse_host_arguments([]), io.StringIO("")))
+        thread.start(); self.assertTrue(api.connected.wait(1)); thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(configured), 1)
+        (progress_run, poll_notifier, audio_target_resolver,
+         secondary_command_resolver, audio_device_resolver) = configured[0]
+        self.assertEqual(progress_run, runtime.progress_scheduler.handle_run)
+        self.assertEqual(poll_notifier, runtime.progress_scheduler.request_poll)
+        self.assertEqual(audio_target_resolver,
+                         runtime.now_playing_model.audio_target_from_event)
+        self.assertEqual(secondary_command_resolver,
+                         runtime.now_playing_model.secondary_command_from_event)
+        self.assertEqual(audio_device_resolver,
+                         runtime.now_playing_model.audio_device_from_event)
+
     def test_failed_transport_event_does_not_stop_runtime(self):
         api = FakeApi()
 

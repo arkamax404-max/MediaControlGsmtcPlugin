@@ -8,10 +8,12 @@ from typing import Callable
 
 from bridge_client import BridgeClient
 from artwork_bundle import ArtworkBundleCache
-from now_playing_action import (AUDIO_ACTIONS, DEFAULT_AUDIO_TARGET, DISPLAY_ACTION_UUIDS,
+from now_playing_action import (AUDIO_ACTIONS, DEFAULT_AUDIO_TARGET, DEFAULT_AUDIO_DEVICE,
+                                 DISPLAY_ACTION_UUIDS,
                                  MOSAIC_ACTIONS, MediaSnapshot,
                                  NowPlayingActionModel, normalize_media_snapshot,
-                                 normalize_audio_target, TRANSPORT_DISPLAY,
+                                 normalize_audio_target, normalize_audio_device,
+                                 TRANSPORT_DISPLAY,
                                  unavailable_media_snapshot)
 from progress_action import (ACTION_UUID, PersistenceRequest, ProgressActionModel,
                              RenderRequest as ProgressRenderRequest)
@@ -194,6 +196,8 @@ class ProgressScheduler:
                     if current.action in AUDIO_ACTIONS:
                         target = normalize_audio_target(raw.get("audioTarget"))
                         settings["audioTarget"] = target or DEFAULT_AUDIO_TARGET
+                        device = normalize_audio_device(raw.get("audioDevice"))
+                        settings["audioDevice"] = device or DEFAULT_AUDIO_DEVICE
                     elif current.action in MOSAIC_ACTIONS:
                         settings = {
                             "secondaryAction": current.secondary_action,
@@ -233,14 +237,19 @@ class ProgressScheduler:
     def _send_audio_sources(self, context=None) -> None:
         state = self._media_state
         sources = [] if state is None else [
-            {"target": item.target, "label": item.label}
+            {"device": item.device, "target": item.target, "label": item.label}
             for item in state.audio_sources
+        ]
+        devices = [] if state is None else [
+            {"device": item.device, "label": item.label, "isDefault": item.is_default}
+            for item in state.audio_devices
         ]
         contexts = ((context,) if context else
                     tuple(view.context for view in self.now_playing_model.audio_contexts()))
         for destination in contexts:
             try:
-                self.api.sendToPropertyInspector({"audioSources": sources}, destination)
+                self.api.sendToPropertyInspector(
+                    {"audioSources": sources, "audioDevices": devices}, destination)
             except Exception:
                 pass
 

@@ -63,6 +63,7 @@ class TransportRouter:
         self._poll_notifier = None
         self._audio_target_resolver = None
         self._secondary_command_resolver = None
+        self._audio_device_resolver = None
         self._worker = threading.Thread(
             target=self._work,
             name="ulanzi-bridge-transport",
@@ -99,10 +100,13 @@ class TransportRouter:
                 self.last_enqueue_result = BridgeResult(command, "stopped")
                 return False
             try:
-                target = (self._audio_target_resolver(event)
-                          if command in ("volume-up", "volume-down", "mute-toggle")
-                          and self._audio_target_resolver else None)
-                self._queue.put_nowait((command, target))
+                target = device = None
+                if command in ("volume-up", "volume-down", "mute-toggle"):
+                    target = (self._audio_target_resolver(event)
+                              if self._audio_target_resolver else None)
+                    device = (self._audio_device_resolver(event)
+                              if self._audio_device_resolver else None)
+                self._queue.put_nowait((command, target, device))
             except queue.Full:
                 self.last_enqueue_result = BridgeResult(command, "queue_full")
                 return False
@@ -111,12 +115,14 @@ class TransportRouter:
 
     def configure_runtime(self, progress_run, poll_notifier,
                           audio_target_resolver=None,
-                          secondary_command_resolver=None) -> None:
+                          secondary_command_resolver=None,
+                          audio_device_resolver=None) -> None:
         with self._state_lock:
             self._progress_run = progress_run
             self._poll_notifier = poll_notifier
             self._audio_target_resolver = audio_target_resolver
             self._secondary_command_resolver = secondary_command_resolver
+            self._audio_device_resolver = audio_device_resolver
 
     def stop(self, timeout: float = WORKER_STOP_TIMEOUT_SECONDS) -> bool:
         with self._state_lock:
@@ -149,7 +155,7 @@ class TransportRouter:
             try:
                 if command is _STOP:
                     return
-                command, audio_target = command
+                command, audio_target, audio_device = command
                 if self._stop_event.is_set():
                     self.discarded_count += 1
                     self.last_result = BridgeResult(str(command), "discarded")
@@ -158,6 +164,8 @@ class TransportRouter:
                     arguments = {"cancelled": self._stop_event.is_set}
                     if audio_target is not None:
                         arguments["audio_target"] = audio_target
+                    if audio_device is not None:
+                        arguments["audio_device"] = audio_device
                     self.last_result = self.client.execute(command, **arguments)
                 except Exception:
                     self.last_result = BridgeResult(str(command), "unavailable")

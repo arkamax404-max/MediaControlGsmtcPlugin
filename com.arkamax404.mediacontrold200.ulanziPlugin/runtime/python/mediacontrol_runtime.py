@@ -311,7 +311,8 @@ class Runtime:
                         configure(self.progress_scheduler.handle_run,
                                   self.progress_scheduler.request_poll,
                                   self.now_playing_model.audio_target_from_event,
-                                  self.now_playing_model.secondary_command_from_event)
+                                  self.now_playing_model.secondary_command_from_event,
+                                  self.now_playing_model.audio_device_from_event)
                     self.progress_scheduler.start()
                     register_progress_handlers(api, self.progress_scheduler)
                 api.connect(PLUGIN_UUID, argv=list(arguments.raw))

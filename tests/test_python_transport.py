@@ -75,7 +75,7 @@ class RecordingClient:
         self.status = status
         self.commands = []
 
-    def execute(self, command, cancelled=None):
+    def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
         self.commands.append(command)
         return BridgeResult(command, self.status, 200 if self.status == "ok" else None)
 
@@ -139,7 +139,7 @@ class PythonTransportTests(unittest.TestCase):
             def __init__(self):
                 self.commands = []
 
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 status = "unavailable" if len(self.commands) == 3 else "ok"
                 return BridgeResult(command, status)
@@ -221,11 +221,39 @@ class PythonTransportTests(unittest.TestCase):
         self.assertEqual(headers["x-companion-instance"], INSTANCE_ID)
         self.assertFalse(client.stop_owned("bad"))
 
-    def test_router_resolves_target_from_mute_context_only(self):
+    def test_bridge_command_body_includes_audio_device_only_when_set(self):
+        opener = RecordingOpener([Response(payload=health()), Response(payload={"ok": True})])
+        result = BridgeClient(token_loader=lambda: TOKEN, opener=opener).execute(
+            "volume-up", audio_target="system", audio_device="dev-1")
+        self.assertTrue(result.ok)
+        self.assertEqual(opener.calls[1][0].data,
+                         b'{"audio_target":"system","audio_device":"dev-1"}')
+
+        for device in ("", None):
+            with self.subTest(device=device):
+                opener = RecordingOpener(
+                    [Response(payload=health()), Response(payload={"ok": True})])
+                self.assertTrue(BridgeClient(token_loader=lambda: TOKEN, opener=opener).execute(
+                    "mute-toggle", audio_device=device).ok)
+                self.assertEqual(opener.calls[1][0].data, b"{}",
+                                 "empty or absent devices mean the default device")
+
+        opener = RecordingOpener([Response(payload=health()), Response(payload={"ok": True})])
+        self.assertTrue(BridgeClient(token_loader=lambda: TOKEN, opener=opener).execute(
+            "volume-down", audio_target="system").ok)
+        self.assertEqual(opener.calls[1][0].data, b'{"audio_target":"system"}')
+
+        opener = RecordingOpener([Response(payload=health()), Response(payload={"ok": True})])
+        self.assertTrue(BridgeClient(token_loader=lambda: TOKEN, opener=opener).execute(
+            "next", audio_target="system", audio_device="dev-1").ok)
+        self.assertEqual(opener.calls[1][0].data, b"{}",
+                         "non-volume commands never carry audio fields")
+
+    def test_router_resolves_target_and_device_for_volume_commands(self):
         class Client:
             def __init__(self): self.calls = []
-            def execute(self, command, cancelled=None, audio_target=None):
-                self.calls.append((command, audio_target))
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
+                self.calls.append((command, audio_target, audio_device))
                 return BridgeResult(command, "ok")
 
         client = Client()
@@ -234,16 +262,19 @@ class PythonTransportTests(unittest.TestCase):
                                   lambda event: "system"
                                   if event.get("context") in ("mute", "volume", "tile") else None,
                                   lambda event: "mute-toggle"
-                                  if event.get("context") == "tile" else None)
+                                  if event.get("context") == "tile" else None,
+                                  lambda event: "dev-1"
+                                  if event.get("context") in ("mute", "tile") else "")
         router.start()
         router.handle_run({"uuid": f"{PLUGIN_UUID}.mute-toggle", "context": "mute"})
         router.handle_run({"uuid": f"{PLUGIN_UUID}.volume-up", "context": "volume"})
         router.handle_run({"uuid": f"{PLUGIN_UUID}.next", "context": "next"})
         router.handle_run({"uuid": f"{PLUGIN_UUID}.artwork-top-left", "context": "tile"})
         self.assertTrue(wait_for(lambda: len(client.calls) == 4))
-        self.assertEqual(client.calls, [("mute-toggle", "system"),
-                                         ("volume-up", "system"), ("next", None),
-                                         ("mute-toggle", "system")])
+        self.assertEqual(client.calls, [("mute-toggle", "system", "dev-1"),
+                                         ("volume-up", "system", ""),
+                                         ("next", None, None),
+                                         ("mute-toggle", "system", "dev-1")])
         self.assertTrue(router.stop())
 
     def test_intermediate_audio_error_does_not_block_next_fifo_command(self):
@@ -251,7 +282,7 @@ class PythonTransportTests(unittest.TestCase):
             def __init__(self):
                 self.commands = []
 
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 status = "rejected" if command == "volume-down" else "ok"
                 return BridgeResult(command, status, 409 if status == "rejected" else 200)
@@ -360,7 +391,7 @@ class PythonTransportTests(unittest.TestCase):
 
     def test_router_contains_unexpected_client_failure(self):
         class BrokenClient:
-            def execute(self, _command, cancelled=None):
+            def execute(self, _command, cancelled=None, audio_target=None, audio_device=None):
                 raise RuntimeError("private detail")
 
         router = TransportRouter(BrokenClient())
@@ -377,7 +408,7 @@ class PythonTransportTests(unittest.TestCase):
                 self.started = threading.Event()
                 self.release = threading.Event()
 
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 self.started.set()
                 if len(self.commands) == 1:
@@ -408,7 +439,7 @@ class PythonTransportTests(unittest.TestCase):
                 self.commands = []
                 self.started = threading.Event()
 
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 self.started.set()
                 while not cancelled():

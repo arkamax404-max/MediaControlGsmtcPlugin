@@ -153,7 +153,7 @@ class PythonProgressTests(unittest.TestCase):
         release = threading.Event()
 
         class Probe(BridgeClient):
-            def _execute(self, command, cancelled=None):
+            def _execute(self, command, audio_target=None, audio_device=None):
                 occupied.set(); release.wait(.5); return BridgeResult(command, "ok")
 
         client = Probe(token_loader=lambda: TOKEN)
@@ -166,7 +166,7 @@ class PythonProgressTests(unittest.TestCase):
         lock_checks = []
 
         class Probe(BridgeClient):
-            def _execute(self, command, cancelled=None):
+            def _execute(self, command, audio_target=None, audio_device=None):
                 acquired = self._request_lock.acquire(blocking=False)
                 lock_checks.append(acquired)
                 if acquired:
@@ -753,7 +753,7 @@ class PythonProgressTests(unittest.TestCase):
             "param": {"audioTarget": "system", "iconColor": "#abcdef"},
         }))
         self.assertEqual(api.settings, [("audio", {
-            "audioTarget": "system", "iconColor": "#ABCDEF",
+            "audioTarget": "system", "audioDevice": "", "iconColor": "#ABCDEF",
         })])
         self.assertEqual((model.context("audio").audio_target,
                           model.context("audio").icon_color),
@@ -789,6 +789,90 @@ class PythonProgressTests(unittest.TestCase):
             "secondaryAction": "volume-down", "audioTarget": "system",
             "badgeColor": "#1DB954",
         }))
+        self.assertTrue(scheduler.stop(.5))
+
+    def test_scheduler_publishes_audio_devices_with_sources(self):
+        payload = state(updated_at=NOW.isoformat(), position_updated_at=NOW.isoformat(),
+                        audio_available=True, volume_percent=55,
+                        audio_sources=[
+                            {"device": "dev-1", "target": "system",
+                             "label": "System volume", "volume_percent": 55,
+                             "is_muted": False, "session_count": 1, "mixed": False},
+                        ],
+                        audio_devices=[
+                            {"device": "dev-1", "label": "Speakers", "is_default": True},
+                            {"device": "dev-2", "label": "Headset", "is_default": False},
+                        ])
+
+        class Client:
+            def __init__(self): self.state_calls = 0
+            def get_state(self, cancelled=None):
+                self.state_calls += 1
+                return BridgeStateResult("ok", payload, 200)
+
+        class Api:
+            def __init__(self): self.inspector = []
+            def sendToPropertyInspector(self, message, context):
+                self.inspector.append((context, message)); return True
+            def setPathIcon(self, context, image, text): return True
+            def setBaseDataIcon(self, context, image, text): return True
+            def setSettings(self, settings, context): return True
+
+        client, api = Client(), Api()
+        scheduler = ProgressScheduler(api, client, ProgressActionModel(),
+                                      NowPlayingActionModel(), ArtworkBundleCache(),
+                                      clock=lambda: NOW, poll_interval=.05)
+        scheduler.start()
+        scheduler.handle_add({"uuid": MUTE_TOGGLE_UUID, "context": "mute"})
+        self.assertTrue(self._wait_for(lambda: api.inspector, 1))
+        self.assertEqual(api.inspector[0], ("mute", {
+            "audioSources": [
+                {"device": "dev-1", "target": "system", "label": "System volume"},
+            ],
+            "audioDevices": [
+                {"device": "dev-1", "label": "Speakers", "isDefault": True},
+                {"device": "dev-2", "label": "Headset", "isDefault": False},
+            ],
+        }))
+        self.assertTrue(scheduler.handle_inspector_message(
+            {"context": "mute", "payload": {"type": "requestAudioSources"}}))
+        self.assertEqual(len(api.inspector), 2)
+        self.assertTrue(scheduler.stop(.5))
+
+    def test_audio_settings_persist_normalized_audio_device(self):
+        class Api:
+            def __init__(self): self.settings = []
+            def setSettings(self, settings, context):
+                self.settings.append((context, settings)); return True
+
+        class Client:
+            def get_state(self, cancelled=None):
+                return BridgeStateResult("ok", {}, 200)
+
+        api, model = Api(), NowPlayingActionModel()
+        scheduler = ProgressScheduler(api, Client(), ProgressActionModel(), model,
+                                      ArtworkBundleCache(), clock=lambda: NOW)
+        self.assertTrue(scheduler.handle_add({
+            "uuid": MUTE_TOGGLE_UUID, "context": "audio",
+            "param": {"audioTarget": "process:spotify.exe", "audioDevice": "dev-1"},
+        }))
+        self.assertEqual(model.context("audio").audio_device, "dev-1")
+        self.assertTrue(scheduler.handle_property_settings({
+            "context": "audio",
+            "param": {"audioTarget": "system", "audioDevice": " dev-2 ",
+                      "iconColor": "#abcdef"},
+        }))
+        self.assertEqual(api.settings[-1], ("audio", {
+            "audioTarget": "system", "audioDevice": "dev-2", "iconColor": "#ABCDEF",
+        }))
+        self.assertEqual(model.context("audio").audio_device, "dev-2")
+        self.assertTrue(scheduler.handle_property_settings({
+            "context": "audio",
+            "param": {"audioTarget": "system", "audioDevice": "bad/dev"},
+        }))
+        self.assertEqual(api.settings[-1], ("audio", {
+            "audioTarget": "system", "audioDevice": "", "iconColor": "#1DB954",
+        }), "invalid devices persist as the default device")
         self.assertTrue(scheduler.stop(.5))
 
     def test_nowplaying_progress_advances_on_ticks_without_extra_polls(self):
@@ -833,7 +917,7 @@ class PythonProgressTests(unittest.TestCase):
 
         class Client:
             def __init__(self): self.commands = []; self.state_calls = 0
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 return BridgeResult(command, "ok", 200)
             def get_state(self, cancelled=None):
@@ -965,7 +1049,7 @@ class PythonProgressTests(unittest.TestCase):
 
         class Client:
             def __init__(self): self.commands = []; self.state_calls = 0
-            def execute(self, command, cancelled=None):
+            def execute(self, command, cancelled=None, audio_target=None, audio_device=None):
                 self.commands.append(command)
                 return BridgeResult(command, "ok", 200)
             def get_state(self, cancelled=None):
@@ -1702,7 +1786,7 @@ class PythonProgressTests(unittest.TestCase):
             def enter(self, result):
                 self.active += 1; self.overlap |= self.active > 1
                 time.sleep(.02); self.active -= 1; return result
-            def _execute(self, command, cancelled=None):
+            def _execute(self, command, audio_target=None, audio_device=None):
                 return self.enter(BridgeResult(command, "ok"))
             def _get_state(self, cancelled=None):
                 return self.enter(BridgeStateResult("configuration"))

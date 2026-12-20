@@ -18,6 +18,7 @@ from progress_state import ProgressState, extrapolate_position
 ACTION_UUID = "com.arkamax404.ulanzi.mediacontrol.nowplaying"
 MUTE_TOGGLE_UUID = "com.arkamax404.ulanzi.mediacontrol.mute-toggle"
 DEFAULT_AUDIO_TARGET = "process:spotify.exe"
+DEFAULT_AUDIO_DEVICE = ""
 DEFAULT_AUDIO_ICON_COLOR = "#1DB954"
 DEFAULT_BADGE_COLOR = "#1DB954"
 DEFAULT_NOW_PLAYING_ACCENT_COLOR = "#1DB954"
@@ -71,6 +72,13 @@ STATUS_LABELS = {
 
 
 @dataclass(frozen=True)
+class AudioDevice:
+    device: str
+    label: str
+    is_default: bool
+
+
+@dataclass(frozen=True)
 class AudioSource:
     target: str
     label: str
@@ -78,6 +86,7 @@ class AudioSource:
     is_muted: bool
     session_count: int
     mixed: bool
+    device: str = DEFAULT_AUDIO_DEVICE
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,7 @@ class MediaSnapshot:
     is_muted: bool = False
     audio_mixed: bool = False
     audio_sources: tuple[AudioSource, ...] = ()
+    audio_devices: tuple[AudioDevice, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,7 @@ class ContextView:
     active: bool
     action: str
     audio_target: str
+    audio_device: str
     icon_color: str
     show_progress: bool
     accent_color: str
@@ -137,6 +148,7 @@ class _Context:
     active: bool = True
     committed_signature: tuple[str, str, str] | None = None
     audio_target: str = DEFAULT_AUDIO_TARGET
+    audio_device: str = DEFAULT_AUDIO_DEVICE
     icon_color: str = DEFAULT_AUDIO_ICON_COLOR
     show_progress: bool = True
     accent_color: str = DEFAULT_NOW_PLAYING_ACCENT_COLOR
@@ -174,13 +186,14 @@ def normalize_media_snapshot(
         is_muted = payload.get("is_muted") is True
         audio_mixed = payload.get("audio_mixed") is True
         audio_sources = _normalize_audio_sources(payload.get("audio_sources"))
+        audio_devices = normalize_audio_devices(payload.get("audio_devices"))
     except Exception:
         return unavailable_media_snapshot()
     artwork_id = candidate if isinstance(candidate, str) and ARTWORK_ID_PATTERN.fullmatch(candidate) else None
     return MediaSnapshot(True, available, is_playing,
                          title, artist, artwork_id, "ready" if available else "no_session",
                          audio_available, _volume_percent(volume_candidate),
-                         is_muted, audio_mixed, audio_sources)
+                         is_muted, audio_mixed, audio_sources, audio_devices)
 
 
 def now_playing_text(snapshot: MediaSnapshot) -> str:
@@ -353,7 +366,8 @@ class NowPlayingActionModel:
         with self._lock:
             entry = self._contexts.get(context)
             return (ContextView(context, entry.generation, entry.version, entry.active,
-                                 entry.action, entry.audio_target, entry.icon_color,
+                                 entry.action, entry.audio_target, entry.audio_device,
+                                 entry.icon_color,
                                  entry.show_progress, entry.accent_color,
                                  entry.secondary_action, entry.badge_color)
                     if entry else None)
@@ -365,6 +379,9 @@ class NowPlayingActionModel:
         raw = event.get("param") if isinstance(event, Mapping) else None
         target = (normalize_audio_target(raw.get("audioTarget"))
                   if action in AUDIO_ACTIONS and isinstance(raw, Mapping) else None)
+        audio_device = (normalize_audio_device(raw.get("audioDevice"))
+                        if action in AUDIO_ACTIONS and isinstance(raw, Mapping)
+                        else DEFAULT_AUDIO_DEVICE)
         icon_color = (normalize_audio_icon_color(raw.get("iconColor"))
                       if action in COLOR_ACTIONS and isinstance(raw, Mapping)
                       else DEFAULT_AUDIO_ICON_COLOR)
@@ -387,6 +404,7 @@ class NowPlayingActionModel:
             self._next_generation += 1
             entry = _Context(self._next_generation, action,
                              audio_target=target or DEFAULT_AUDIO_TARGET,
+                             audio_device=audio_device or DEFAULT_AUDIO_DEVICE,
                              icon_color=icon_color, show_progress=show_progress,
                              accent_color=accent_color,
                              secondary_action=secondary_action, badge_color=badge_color)
@@ -458,6 +476,8 @@ class NowPlayingActionModel:
             elif entry.action in AUDIO_ACTIONS:
                 entry.audio_target = normalize_audio_target(
                     raw.get("audioTarget")) or DEFAULT_AUDIO_TARGET
+                entry.audio_device = normalize_audio_device(
+                    raw.get("audioDevice")) or DEFAULT_AUDIO_DEVICE
             if entry.action in COLOR_ACTIONS:
                 entry.icon_color = icon_color
             entry.version += 1
@@ -475,6 +495,17 @@ class NowPlayingActionModel:
                     and entry.secondary_action in ("volume-up", "volume-down", "mute-toggle"))
                     else None)
 
+    def audio_device_from_event(self, event: object) -> str | None:
+        context = _identity(event.get("context")) if isinstance(event, Mapping) else None
+        if context is None:
+            return None
+        with self._lock:
+            entry = self._contexts.get(context)
+            return (entry.audio_device if entry and (entry.action in AUDIO_ACTIONS
+                    or entry.action in MOSAIC_ACTIONS
+                    and entry.secondary_action in ("volume-up", "volume-down", "mute-toggle"))
+                    else None)
+
     def secondary_command_from_event(self, event: object) -> str | None:
         context = _identity(event.get("context")) if isinstance(event, Mapping) else None
         if context is None:
@@ -487,7 +518,8 @@ class NowPlayingActionModel:
     def audio_contexts(self) -> tuple[ContextView, ...]:
         with self._lock:
             return tuple(ContextView(context, entry.generation, entry.version, entry.active,
-                                     entry.action, entry.audio_target, entry.icon_color,
+                                     entry.action, entry.audio_target, entry.audio_device,
+                                     entry.icon_color,
                                      entry.show_progress, entry.accent_color,
                                      entry.secondary_action,
                                      entry.badge_color)
@@ -512,6 +544,7 @@ class NowPlayingActionModel:
             entry = self._matching(request)
             action = entry.action if entry and entry.active else None
             audio_target = entry.audio_target if entry else DEFAULT_AUDIO_TARGET
+            audio_device = entry.audio_device if entry else DEFAULT_AUDIO_DEVICE
             icon_color = entry.icon_color if entry else DEFAULT_AUDIO_ICON_COLOR
             show_progress = entry.show_progress if entry else True
             accent_color = (entry.accent_color if entry
@@ -534,7 +567,7 @@ class NowPlayingActionModel:
         elif mosaic is not None:
             tile, fallback, text = mosaic
             if available and matching:
-                muted = (_snapshot_for_audio_target(snapshot, audio_target).is_muted
+                muted = (_snapshot_for_audio(snapshot, audio_device, audio_target).is_muted
                          if secondary_action == "mute-toggle" else False)
                 method, image, text = "setBaseDataIcon", artwork_tile_data_uri(
                     bundle.tiles[tile], action, secondary_action, playing, muted,
@@ -542,7 +575,7 @@ class NowPlayingActionModel:
             else:
                 method, image = "setPathIcon", fallback
         elif audio is not None:
-            snapshot = _snapshot_for_audio_target(snapshot, audio_target)
+            snapshot = _snapshot_for_audio(snapshot, audio_device, audio_target)
             if action == MUTE_TOGGLE_UUID:
                 method = "setBaseDataIcon"
                 image = mute_toggle_data_uri(_audio_state_label(snapshot),
@@ -730,6 +763,35 @@ def normalize_audio_target(value: object) -> str | None:
     return "process:" + process
 
 
+def normalize_audio_device(value: object) -> str | None:
+    if value is None or value == "":
+        return DEFAULT_AUDIO_DEVICE
+    if not isinstance(value, str):
+        return None
+    device = value.strip()
+    if (not device or len(device) > 256 or "/" in device or "\\" in device
+            or any(ord(char) < 32 for char in device)):
+        return None
+    return device
+
+
+def normalize_audio_devices(value: object) -> tuple[AudioDevice, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    devices = []
+    seen = set()
+    for item in value[:16]:
+        if not isinstance(item, Mapping):
+            continue
+        device = normalize_audio_device(item.get("device"))
+        label = _text(item.get("label"))
+        if not device or not label or device in seen:
+            continue
+        seen.add(device)
+        devices.append(AudioDevice(device, label, item.get("is_default") is True))
+    return tuple(devices)
+
+
 def normalize_secondary_action(value: object) -> str:
     return value if isinstance(value, str) and value in SECONDARY_ACTIONS else "none"
 
@@ -757,20 +819,26 @@ def _normalize_audio_sources(value: object) -> tuple[AudioSource, ...]:
         if not isinstance(item, Mapping):
             continue
         target = normalize_audio_target(item.get("target"))
+        device = normalize_audio_device(item.get("device"))
         label = _text(item.get("label"))
         volume = _volume_percent(item.get("volume_percent"))
         count = _integer(item.get("session_count"))
-        if target is None or not label or volume is None or count is None or count < 0:
+        if (target is None or device is None or not label or volume is None
+                or count is None or count < 0):
             continue
         sources.append(AudioSource(target, label, volume, item.get("is_muted") is True,
-                                   count, item.get("mixed") is True))
+                                   count, item.get("mixed") is True, device))
     return tuple(sources)
 
 
-def _snapshot_for_audio_target(snapshot: MediaSnapshot, target: str) -> MediaSnapshot:
-    source = next((item for item in snapshot.audio_sources if item.target == target), None)
+def _snapshot_for_audio(snapshot: MediaSnapshot, device: str, target: str) -> MediaSnapshot:
+    device = device or next((item.device for item in snapshot.audio_devices
+                             if item.is_default), DEFAULT_AUDIO_DEVICE)
+    source = next((item for item in snapshot.audio_sources
+                   if item.device == device and item.target == target), None)
     if source is None:
-        if not snapshot.audio_sources and target == DEFAULT_AUDIO_TARGET:
+        if (not snapshot.audio_sources and not snapshot.audio_devices
+                and device == DEFAULT_AUDIO_DEVICE and target == DEFAULT_AUDIO_TARGET):
             return snapshot
         return replace(snapshot, audio_available=False, volume_percent=None,
                        is_muted=False, audio_mixed=False)
