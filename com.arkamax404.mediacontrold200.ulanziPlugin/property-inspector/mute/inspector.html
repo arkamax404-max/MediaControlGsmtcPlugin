@@ -17,6 +17,9 @@
 </head>
 <body>
   <form id="mute-settings" autocomplete="off">
+    <label for="audio-device">Output device</label>
+    <select id="audio-device" name="audioDevice" aria-describedby="device-hint"></select>
+    <p id="device-hint" class="hint">Windows output device whose volume this button controls. Defaults to the current default device; the audio source list follows it.</p>
     <label for="audio-target">Audio source</label>
     <select id="audio-target" name="audioTarget" aria-describedby="source-hint"></select>
     <p id="source-hint" class="hint">Shows the system volume and audio sources currently active in Windows.</p>

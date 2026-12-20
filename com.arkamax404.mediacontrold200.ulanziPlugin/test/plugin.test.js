@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   ANIMATION_INTERVAL_MS,
   BRIDGE_ORIGIN,
+  DEFAULT_AUDIO_DEVICE,
   DEFAULT_AUDIO_ICON_COLOR,
   DEFAULT_BADGE_COLOR,
   DEFAULT_NOW_PLAYING_SETTINGS,
@@ -23,6 +24,8 @@ import {
   loadBridgeToken,
   nextProgressMode,
   normalizeArtworkBundle,
+  normalizeAudioDevice,
+  normalizeAudioDevices,
   normalizeAudioIconColor,
   normalizeBadgeColor,
   normalizeNowPlayingSettings,
@@ -41,8 +44,11 @@ import {
   svgDataUri,
 } from "../src/plugin.js";
 import {
+  DEFAULT_AUDIO_DEVICE as INSPECTOR_DEFAULT_AUDIO_DEVICE,
   DEFAULT_AUDIO_ICON_COLOR as INSPECTOR_DEFAULT_AUDIO_ICON_COLOR,
   DEFAULT_AUDIO_TARGET,
+  normalizeAudioDevice as normalizeInspectorAudioDevice,
+  normalizeAudioDevices as normalizeInspectorAudioDevices,
   normalizeAudioIconColor as normalizeInspectorAudioIconColor,
   normalizeAudioSources,
   normalizeAudioTarget,
@@ -1419,12 +1425,15 @@ test("normalizes mute sources and sends the selected target", async () => {
     `process:${"\u{1F3B5}".repeat(70)}.exe`);
   assert.equal(normalizeAudioTarget(`process:${"\u{1F3B5}".repeat(129)}`), null);
   assert.deepEqual(normalizeAudioSources([
-    { target: "system", label: "System volume" },
+    { device: "dev-1", target: "system", label: "System volume" },
+    { device: "dev-2", target: "system", label: "Headphones" },
+    { device: "dev-1", target: "system", label: "Duplicate" },
     { target: "process:Browser.EXE", label: "Browser" },
-    { target: "process:browser.exe", label: "Duplicate" },
+    { target: "process:browser.exe", label: "Default-device duplicate" },
   ]), [
-    { target: "system", label: "System volume" },
-    { target: "process:browser.exe", label: "Browser" },
+    { device: "dev-1", target: "system", label: "System volume" },
+    { device: "dev-2", target: "system", label: "Headphones" },
+    { device: "", target: "process:browser.exe", label: "Browser" },
   ]);
 
   const requests = [];
@@ -1438,7 +1447,7 @@ test("normalizes mute sources and sends the selected target", async () => {
   plugin.receiveSettings({ context: "mute",
     param: { audioTarget: "system", iconColor: "#123456" } }, true);
   assert.deepEqual(sdk.calls.find(([kind]) => kind === "settings"), [
-    "settings", { audioTarget: "system", iconColor: "#123456" }, "mute",
+    "settings", { audioTarget: "system", audioDevice: "", iconColor: "#123456" }, "mute",
   ]);
   await plugin.run({ context: "mute" });
 
@@ -1450,6 +1459,214 @@ test("normalizes mute sources and sends the selected target", async () => {
   const volumeCommand = requests.find(([url]) => url.endsWith("/command/volume-up"));
   assert.equal(volumeCommand[1].body, '{"audio_target":"process:browser.exe"}');
   plugin.stop();
+});
+
+test("normalizes opaque output device ids and device lists everywhere", () => {
+  assert.equal(DEFAULT_AUDIO_DEVICE, "");
+  assert.equal(INSPECTOR_DEFAULT_AUDIO_DEVICE, "");
+  assert.equal(normalizeAudioDevice(null), "");
+  assert.equal(normalizeAudioDevice(undefined), "");
+  assert.equal(normalizeAudioDevice(""), "");
+  assert.equal(normalizeAudioDevice("  dev-2  "), "dev-2");
+  assert.equal(normalizeAudioDevice("x".repeat(256)), "x".repeat(256));
+  for (const invalid of [42, {}, true, "   ", "a/b", "a\\b", "a\nb", "a\x00b",
+    "x".repeat(257), ` ${"x".repeat(257)} `]) {
+    assert.equal(normalizeAudioDevice(invalid), null);
+    assert.equal(normalizeInspectorAudioDevice(invalid), null);
+  }
+  assert.equal(normalizeInspectorAudioDevice(" dev-2 "), "dev-2");
+
+  assert.deepEqual(normalizeAudioDevices(null), []);
+  assert.deepEqual(normalizeAudioDevices("nope"), []);
+  assert.deepEqual(normalizeAudioDevices([
+    { device: " dev-1 ", label: "  Speakers  ", is_default: true },
+    { device: "dev-1", label: "Duplicate" },
+    { device: "", label: "Empty" },
+    { device: "bad/dev", label: "Invalid" },
+    { device: "dev-2", label: "   " },
+    { device: "dev-2", label: "Headphones" },
+    { device: "dev-3", label: "y".repeat(60) },
+  ]), [
+    { device: "dev-1", label: "Speakers", isDefault: true },
+    { device: "dev-2", label: "Headphones", isDefault: false },
+    { device: "dev-3", label: "y".repeat(48), isDefault: false },
+  ]);
+  assert.equal(normalizeAudioDevices(Array.from({ length: 20 }, (_, index) => (
+    { device: `dev-${index}`, label: `Device ${index}` }
+  ))).length, 16);
+  assert.deepEqual(normalizeInspectorAudioDevices([
+    { device: "dev-1", label: "Speakers", is_default: true },
+  ]), [{ device: "dev-1", label: "Speakers", isDefault: true }]);
+});
+
+test("keeps device scope through bridge and inspector sources", () => {
+  const now = Date.parse("2026-08-23T12:00:01.000Z");
+  const normalized = normalizeBridgeState(state({
+    audio_devices: [{ device: "dev-1", label: "Speakers", is_default: true }],
+    audio_sources: [
+      { device: "dev-1", target: "system", label: "Speakers",
+        volume_percent: 40, is_muted: true, mixed: false },
+      { device: "dev-1", target: "system", label: "Duplicate",
+        volume_percent: 1, is_muted: false, mixed: false },
+      { device: "dev-2", target: "system", label: "Headphones",
+        volume_percent: 70, is_muted: false, mixed: false },
+      { target: "system", label: "Default device",
+        volume_percent: 60, is_muted: false, mixed: false },
+      { device: "bad/dev", target: "system", label: "Invalid device",
+        volume_percent: 60, is_muted: false, mixed: false },
+    ],
+  }), now);
+  assert.deepEqual(normalized.audioDevices, [
+    { device: "dev-1", label: "Speakers", isDefault: true },
+  ]);
+  assert.deepEqual(normalized.audioSources.map(({ device, target, label, volumePercent,
+    isMuted }) => ({ device, target, label, volumePercent, isMuted })), [
+    { device: "dev-1", target: "system", label: "Speakers", volumePercent: 40, isMuted: true },
+    { device: "dev-2", target: "system", label: "Headphones", volumePercent: 70, isMuted: false },
+    { device: "", target: "system", label: "Default device", volumePercent: 60, isMuted: false },
+  ]);
+});
+
+test("scopes audio commands to the selected output device and persists it", async () => {
+  const requests = [];
+  const sdk = createSdk();
+  const plugin = createPlugin({ sdk, fetchImpl: async (url, options) => {
+    requests.push([url, options]);
+    return response(state());
+  }, now: () => Date.parse("2026-08-23T12:00:01.000Z") });
+  plugin.add({ uuid: "com.arkamax404.ulanzi.mediacontrol.volume-up", context: "volume",
+    param: { audioTarget: "process:browser.exe", audioDevice: " dev-2 ",
+      iconColor: "#abcdef" } });
+  assert.equal(plugin.entry("volume").audioDevice, "dev-2");
+  await plugin.run({ context: "volume" });
+  assert.equal(requests.find(([url]) => url.endsWith("/command/volume-up"))[1].body,
+    '{"audio_target":"process:browser.exe","audio_device":"dev-2"}');
+  plugin.receiveSettings({ context: "volume", param: {
+    audioTarget: "process:browser.exe", audioDevice: "dev-1", iconColor: "#abcdef",
+  } }, true);
+  assert.deepEqual(sdk.calls.findLast(([kind]) => kind === "settings"), [
+    "settings", { audioTarget: "process:browser.exe", audioDevice: "dev-1",
+      iconColor: "#ABCDEF" }, "volume",
+  ]);
+  await plugin.run({ context: "volume" });
+  assert.equal(requests.findLast(([url]) => url.endsWith("/command/volume-up"))[1].body,
+    '{"audio_target":"process:browser.exe","audio_device":"dev-1"}');
+  plugin.receiveSettings({ context: "volume", param: {
+    audioTarget: "process:browser.exe", audioDevice: "", iconColor: "#abcdef",
+  } }, true);
+  assert.equal(plugin.entry("volume").audioDevice, "");
+  await plugin.run({ context: "volume" });
+  assert.equal(requests.findLast(([url]) => url.endsWith("/command/volume-up"))[1].body,
+    '{"audio_target":"process:browser.exe"}');
+  plugin.stop();
+});
+
+test("publishes device lists and device-scoped sources to inspectors", async () => {
+  const sdk = createSdk();
+  const plugin = createPlugin({ sdk, fetchImpl: async () => response(state({
+    audio_devices: [
+      { device: "dev-1", label: "Speakers", is_default: true },
+      { device: "dev-2", label: "Headphones", is_default: false },
+    ],
+    audio_sources: [
+      { device: "dev-1", target: "system", label: "Speakers",
+        volume_percent: 40, is_muted: false, mixed: false },
+      { device: "dev-1", target: "process:browser.exe", label: "Browser",
+        volume_percent: 55, is_muted: false, mixed: true },
+      { device: "dev-2", target: "system", label: "Headphones",
+        volume_percent: 75, is_muted: true, mixed: false },
+    ],
+  })), now: () => Date.parse("2026-08-23T12:00:01.000Z") });
+  plugin.contexts.set("mute", { action: "mute-toggle", active: true, settings: null,
+    audioTarget: "system", audioDevice: "", iconColor: DEFAULT_AUDIO_ICON_COLOR });
+  plugin.contexts.set("tile", { action: "artwork-top-left", active: true,
+    secondaryAction: "none", audioTarget: "system", audioDevice: "",
+    badgeColor: DEFAULT_BADGE_COLOR });
+  await plugin.poll();
+  const payloads = sdk.calls.filter(([kind]) => kind === "inspector")
+    .map(([, payload]) => payload);
+  assert.equal(payloads.length, 2);
+  const expected = {
+    audioSources: [
+      { device: "dev-1", target: "system", label: "Speakers" },
+      { device: "dev-1", target: "process:browser.exe", label: "Browser" },
+      { device: "dev-2", target: "system", label: "Headphones" },
+    ],
+    audioDevices: [
+      { device: "dev-1", label: "Speakers", isDefault: true },
+      { device: "dev-2", label: "Headphones", isDefault: false },
+    ],
+  };
+  for (const payload of payloads) assert.deepEqual(payload, expected);
+  plugin.stop();
+});
+
+test("renders audio state from the selected device with default-device fallback", () => {
+  const sdk = createSdk();
+  const plugin = createPlugin({ sdk });
+  const current = {
+    online: true, available: false, audioAvailable: true, revision: 1,
+    audioDevices: [
+      { device: "dev-1", label: "Speakers", isDefault: true },
+      { device: "dev-2", label: "Headphones", isDefault: false },
+    ],
+    audioSources: [
+      { device: "dev-1", target: "system", label: "Speakers",
+        volumePercent: 40, isMuted: false, audioMixed: false },
+      { device: "dev-2", target: "system", label: "Headphones",
+        volumePercent: 75, isMuted: false, audioMixed: false },
+    ],
+  };
+  plugin.contexts.set("default-key", { action: "volume-up", active: true, settings: null,
+    audioTarget: "system", audioDevice: "", iconColor: DEFAULT_AUDIO_ICON_COLOR });
+  plugin.contexts.set("device-key", { action: "volume-up", active: true, settings: null,
+    audioTarget: "system", audioDevice: "dev-2", iconColor: DEFAULT_AUDIO_ICON_COLOR });
+  plugin.render("default-key", "volume-up", current);
+  plugin.render("device-key", "volume-up", current);
+  assert.equal(sdk.calls[0][3], "40%");
+  assert.equal(sdk.calls[1][3], "75%");
+
+  plugin.contexts.set("gone-key", { action: "mute-toggle", active: true, settings: null,
+    audioTarget: "system", audioDevice: "dev-3", iconColor: DEFAULT_AUDIO_ICON_COLOR });
+  plugin.render("gone-key", "mute-toggle", { ...current, revision: 2 });
+  assert.match(Buffer.from(sdk.calls.at(-1)[2].split(",", 2)[1], "base64").toString("utf8"),
+    />No audio</);
+
+  plugin.artworkBundle = normalizeArtworkBundle(artworkBundle(), ARTWORK_ID_A);
+  const tileState = { ...current, revision: 3, available: true,
+    artworkId: ARTWORK_ID_A, isPlaying: true,
+    audioSources: [
+      { device: "dev-1", target: "system", label: "Speakers",
+        volumePercent: 40, isMuted: true, audioMixed: false },
+      { device: "dev-2", target: "system", label: "Headphones",
+        volumePercent: 75, isMuted: false, audioMixed: false },
+    ] };
+  plugin.contexts.set("tile-default", { action: "artwork-top-left", active: true,
+    secondaryAction: "mute-toggle", audioTarget: "system", audioDevice: "",
+    badgeColor: DEFAULT_BADGE_COLOR });
+  plugin.contexts.set("tile-device", { action: "artwork-top-left", active: true,
+    secondaryAction: "mute-toggle", audioTarget: "system", audioDevice: "dev-2",
+    badgeColor: DEFAULT_BADGE_COLOR });
+  plugin.render("tile-default", "artwork-top-left", tileState);
+  plugin.render("tile-device", "artwork-top-left", tileState);
+  const tileDefaultSvg = Buffer.from(
+    sdk.calls.at(-2)[2].split(",")[1], "base64").toString("utf8");
+  const tileDeviceSvg = Buffer.from(
+    sdk.calls.at(-1)[2].split(",")[1], "base64").toString("utf8");
+  assert.match(tileDefaultSvg, /M61 37a19 19 0 0 1 0 26M72 27a33 33 0 0 1 0 46/);
+  assert.match(tileDeviceSvg, /m64 39 22 22m0-22L64 61/);
+});
+
+test("volume and mute inspectors expose an output device selector", () => {
+  for (const name of ["volume-up", "volume-down", "mute"]) {
+    const html = readFileSync(new URL(
+      `../property-inspector/${name}/inspector.html`, import.meta.url,
+    ), "utf8");
+    assert.match(html, /<label for="audio-device">Output device<\/label>/);
+    assert.match(html, /<select id="audio-device" name="audioDevice"[^>]*aria-describedby="device-hint"/);
+    assert.ok(html.includes('<p id="device-hint" class="hint">'));
+    assert.ok(html.indexOf('id="audio-device"') < html.indexOf('id="audio-target"'));
+  }
 });
 
 test("renders volume, mute, mixed, no-audio, and offline states", () => {

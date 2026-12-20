@@ -129,6 +129,28 @@ export function normalizeAudioTarget(value) {
   return `process:${process}`;
 }
 
+export const DEFAULT_AUDIO_DEVICE = "";
+
+export function normalizeAudioDevice(value) {
+  if (value === null || value === undefined || value === "") return "";
+  if (typeof value !== "string") return null;
+  const device = value.trim();
+  if (!device || Array.from(device).length > 256 || /[\\/\x00-\x1f]/.test(device)) return null;
+  return device;
+}
+
+export function normalizeAudioDevices(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  return raw.slice(0, 16).flatMap((item) => {
+    const device = normalizeAudioDevice(item?.device);
+    const label = String(item?.label || "").trim().slice(0, 48);
+    if (!device || !label || seen.has(device)) return [];
+    seen.add(device);
+    return [{ device, label, isDefault: item.is_default === true }];
+  });
+}
+
 export function normalizeSecondaryAction(value) {
   return SECONDARY_ACTIONS.has(value) ? value : "none";
 }
@@ -245,15 +267,25 @@ export function renderNowPlayingArtworkSvg(artwork, playing, progress = null,
     + `<circle cx="168" cy="28" r="18" fill="${safeAccentColor}"/>${glyph}${progressBar}</svg>`;
 }
 
+function defaultAudioDeviceId(state) {
+  const devices = Array.isArray(state?.audioDevices) ? state.audioDevices : [];
+  return (devices.find((item) => item.isDefault) || devices[0])?.device || "";
+}
+
 function normalizeAudioSources(raw) {
   if (!Array.isArray(raw)) return [];
+  const seen = new Set();
   return raw.slice(0, 64).flatMap((item) => {
     const target = normalizeAudioTarget(item?.target);
+    const device = normalizeAudioDevice(item?.device);
     const label = String(item?.label || "").trim().slice(0, 48);
     const volumePercent = Number.isInteger(item?.volume_percent)
       ? Math.max(0, Math.min(100, item.volume_percent)) : null;
-    if (!target || !label || volumePercent === null) return [];
-    return [{ target, label, volumePercent, isMuted: item.is_muted === true,
+    if (!target || device === null || !label || volumePercent === null) return [];
+    const key = `${device}\0${target}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ device, target, label, volumePercent, isMuted: item.is_muted === true,
       audioMixed: item.mixed === true }];
   });
 }
@@ -287,6 +319,7 @@ export function normalizeBridgeState(payload, now = Date.now()) {
     isMuted: payload.is_muted === true,
     audioMixed: payload.audio_mixed === true,
     audioSources: normalizeAudioSources(payload.audio_sources),
+    audioDevices: normalizeAudioDevices(payload.audio_devices),
     timelineAvailable,
     positionSeconds: timelineAvailable ? Math.min(position, duration) : 0,
     durationSeconds: timelineAvailable ? duration : 0,
@@ -650,6 +683,9 @@ export class SpotifyGSMTCPlugin {
     const mosaicAction = Number.isInteger(ACTIONS[action]?.tile);
     const audioTarget = isAudioAction(action) || mosaicAction
       ? normalizeAudioTarget(event.param?.audioTarget) || DEFAULT_AUDIO_TARGET : null;
+    const audioDevice = isAudioAction(action)
+      ? normalizeAudioDevice(event.param?.audioDevice) || DEFAULT_AUDIO_DEVICE
+      : DEFAULT_AUDIO_DEVICE;
     const iconColor = isColorAction(action)
       ? normalizeAudioIconColor(event.param?.iconColor) : null;
     this.contexts.set(event.context, {
@@ -657,6 +693,7 @@ export class SpotifyGSMTCPlugin {
       active: true,
       settings,
       audioTarget,
+      audioDevice,
       iconColor,
       secondaryAction: mosaicAction
         ? normalizeSecondaryAction(event.param?.secondaryAction) : "none",
@@ -720,10 +757,12 @@ export class SpotifyGSMTCPlugin {
     if (isColorAction(entry.action)) {
       if (isAudioAction(entry.action)) {
         entry.audioTarget = normalizeAudioTarget(raw.audioTarget) || DEFAULT_AUDIO_TARGET;
+        entry.audioDevice = normalizeAudioDevice(raw.audioDevice) || DEFAULT_AUDIO_DEVICE;
       }
       entry.iconColor = normalizeAudioIconColor(raw.iconColor);
       if (persist) this.sdk.setSettings?.(isAudioAction(entry.action)
-        ? { audioTarget: entry.audioTarget, iconColor: entry.iconColor }
+        ? { audioTarget: entry.audioTarget, audioDevice: entry.audioDevice,
+            iconColor: entry.iconColor }
         : { iconColor: entry.iconColor }, event.context);
       this.rendered.delete(event.context);
       this.render(event.context, entry.action, this.lastState, true);
@@ -769,7 +808,10 @@ export class SpotifyGSMTCPlugin {
         method: "POST",
         headers: this.requestHeaders(snapshot, { "Content-Type": "application/json" }),
         body: JSON.stringify(isAudioAction(command)
-          ? { audio_target: entry?.audioTarget || DEFAULT_AUDIO_TARGET } : {}),
+          ? {
+            audio_target: entry?.audioTarget || DEFAULT_AUDIO_TARGET,
+            ...(entry?.audioDevice ? { audio_device: entry.audioDevice } : {}),
+          } : {}),
         signal: AbortSignal.timeout(1000),
       });
       if (!response.ok) return false;
@@ -871,9 +913,14 @@ export class SpotifyGSMTCPlugin {
   }
 
   publishAudioSources(onlyContext = null) {
-    const payload = { audioSources: (this.lastState.audioSources || []).map(({ target, label }) => (
-      { target, label }
-    )) };
+    const payload = {
+      audioSources: (this.lastState.audioSources || []).map(({ device, target, label }) => (
+        { device, target, label }
+      )),
+      audioDevices: (this.lastState.audioDevices || []).map(({ device, label, isDefault }) => (
+        { device, label, isDefault }
+      )),
+    };
     for (const [context] of this.contexts) {
       if ((onlyContext === null || context === onlyContext)
         && (isAudioAction(this.entry(context)?.action)
@@ -1030,7 +1077,10 @@ export class SpotifyGSMTCPlugin {
       if (tile) {
         const target = entry?.audioTarget || DEFAULT_AUDIO_TARGET;
         const sources = Array.isArray(state.audioSources) ? state.audioSources : [];
-        const source = sources.find((item) => item.target === target);
+        const effectiveDevice = entry?.audioDevice || defaultAudioDeviceId(state);
+        const source = sources.find((item) => (
+          item.device === effectiveDevice && item.target === target
+        ));
         const muted = entry?.secondaryAction === "mute-toggle"
           ? (source?.isMuted ?? (sources.length === 0 && target === DEFAULT_AUDIO_TARGET
             ? state.isMuted === true : false))
@@ -1050,7 +1100,10 @@ export class SpotifyGSMTCPlugin {
     }
     if (isAudioAction(action) && Array.isArray(state.audioSources)) {
       const target = entry?.audioTarget || DEFAULT_AUDIO_TARGET;
-      const source = state.audioSources.find((item) => item.target === target);
+      const effectiveDevice = entry?.audioDevice || defaultAudioDeviceId(state);
+      const source = state.audioSources.find((item) => (
+        item.device === effectiveDevice && item.target === target
+      ));
       state = source ? { ...state, audioAvailable: true, ...source }
         : { ...state, audioAvailable: false, volumePercent: null, isMuted: false, audioMixed: false };
     }

@@ -75,7 +75,12 @@ function startInspector(sdk, documentRef) {
   sdk.onParamFromPlugin((event) => apply(event?.param));
   sdk.onDidReceiveSettings?.((event) => apply(event?.settings));
   sdk.onSendToPropertyInspector((event) => {
-    sources = normalizeAudioSources(event?.payload?.audioSources);
+    const seen = new Set();
+    sources = normalizeAudioSources(event?.payload?.audioSources).filter((item) => {
+      if (seen.has(item.target)) return false;
+      seen.add(item.target);
+      return true;
+    });
     renderSources();
   });
   const changed = (event) => {
