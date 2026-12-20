@@ -24,3 +24,5 @@ Add per-key output-device selection to the volume controls (Volume Up / Volume D
 
 - **L1** — "vamos a incorporar una mejora al repo del MediaControl, inicialmente en la version de Windows únicamente. Quiero que en los controles del control volumen pueda ademas de seleccionar una fuente de sonido porder elegir tambien el dispositivo de salida"
 - **L2** — Clarification: user chose "Aplicar volumen a ese dispositivo" (scope; do not switch the Windows default device; source list filtered by device).
+- **L3** — Backend work unit committed as `a880ddc` (`feat(audio): enumerate output devices and scope volume`): core_audio.py, state.py, server.py, test_core_audio.py, test_d200_bridge.py.
+- **L4** — Frontends committed: `bc8f694` (`feat(plugin): select output device in volume controls`, Node plugin + property inspectors) and `e6fcaaf` (`feat(runtime): select output device in volume controls`, Python runtime). Full suite green: 306 Python + 70 Node.
