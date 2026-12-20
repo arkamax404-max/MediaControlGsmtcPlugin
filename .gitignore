@@ -27,6 +27,7 @@ pnpm-debug.log*
 
 # Build and generated output
 .atl/
+.codegraph/
 build/
 dist/
 coverage/
