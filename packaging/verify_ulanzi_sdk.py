@@ -109,12 +109,15 @@ def inspect_sdk():
                 "audio_available": True, "volume_percent": 55,
                 "is_muted": len(self.commands) >= 6, "audio_mixed": False,
                 "audio_sources": [
-                    {"target": "system", "label": "System volume",
+                    {"device": "dev0", "target": "system", "label": "System volume",
                      "volume_percent": 55, "is_muted": False,
                      "session_count": 1, "mixed": False},
-                    {"target": "process:spotify.exe", "label": "spotify",
+                    {"device": "dev0", "target": "process:spotify.exe", "label": "spotify",
                      "volume_percent": 55, "is_muted": len(self.commands) >= 6,
                      "session_count": 1, "mixed": False},
+                ],
+                "audio_devices": [
+                    {"device": "dev0", "label": "Speakers", "is_default": True},
                 ],
                 "timeline_available": False, "position_seconds": 0,
                 "duration_seconds": 0, "playback_rate": 1,
@@ -218,8 +221,9 @@ def inspect_sdk():
     inspector_messages = [item for item in socket.messages
                           if item[1].get("cmd") == "sendToPropertyInspector"]
     if not inspector_messages or inspector_messages[-1][1].get("payload") != {
-            "audioSources": [{"target": "system", "label": "System volume"},
-                             {"target": "process:spotify.exe", "label": "spotify"}]}:
+            "audioSources": [{"device": "dev0", "target": "system", "label": "System volume"},
+                             {"device": "dev0", "target": "process:spotify.exe", "label": "spotify"}],
+            "audioDevices": [{"device": "dev0", "label": "Speakers", "isDefault": True}]}:
         raise RuntimeError(f"Integrated inspector response is missing: {socket.messages}")
     settings_messages = [item for item in socket.messages if item[1].get("cmd") == "setSettings"]
     display_messages = [item for item in socket.messages if item[1].get("cmd") == "state"]
