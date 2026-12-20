@@ -66,13 +66,22 @@ def production_roots() -> ProductionRoots:
         raise ProfileAssistantError("Required Windows profile paths are unavailable")
     base = Path(local_appdata) / "GSMTCD200Controller"
     executable = Path(sys.executable)
+    program_files_root = Path(program_files)
+    studio_candidates = [
+        program_files_root / directory / "UlanziDeck.exe"
+        for directory in ("UlanziDeck", "Ulanzi Deck", "Ulanzi Studio")
+    ]
+    studio_executable = next(
+        (candidate for candidate in studio_candidates if candidate.is_file()),
+        studio_candidates[0],
+    )
     return ProductionRoots(
         base / "profile-assistant-requests",
         base / "profile-assistant-backups",
         base / "profile-assistant-state",
         Path(appdata) / "Ulanzi" / "UlanziDeck" / "ProfilesV2",
         executable.parent.parent / "manifest.json",
-        Path(program_files) / "UlanziDeck" / "UlanziDeck.exe",
+        studio_executable,
         base / "profile-assistant.key",
     )
 

@@ -112,6 +112,69 @@ class UUIDs:
 
 
 class ProfileAssistantTests(unittest.TestCase):
+    def test_production_roots_prefers_legacy_studio_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy = root / "UlanziDeck" / "UlanziDeck.exe"
+            spaced = root / "Ulanzi Deck" / "UlanziDeck.exe"
+            studio = root / "Ulanzi Studio" / "UlanziDeck.exe"
+            legacy.parent.mkdir()
+            spaced.parent.mkdir()
+            studio.parent.mkdir()
+            legacy.write_bytes(b"legacy")
+            spaced.write_bytes(b"spaced")
+            studio.write_bytes(b"studio")
+            with patch.dict(os.environ, {
+                "APPDATA": str(root / "AppData"),
+                "LOCALAPPDATA": str(root / "LocalAppData"),
+                "ProgramFiles(x86)": str(root),
+            }):
+                self.assertEqual(profile_assistant.production_roots().studio_executable,
+                                 legacy)
+
+    def test_production_roots_falls_back_to_spaced_studio_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spaced = root / "Ulanzi Deck" / "UlanziDeck.exe"
+            studio = root / "Ulanzi Studio" / "UlanziDeck.exe"
+            spaced.parent.mkdir()
+            studio.parent.mkdir()
+            spaced.write_bytes(b"spaced")
+            studio.write_bytes(b"studio")
+            with patch.dict(os.environ, {
+                "APPDATA": str(root / "AppData"),
+                "LOCALAPPDATA": str(root / "LocalAppData"),
+                "ProgramFiles(x86)": str(root),
+            }):
+                self.assertEqual(profile_assistant.production_roots().studio_executable,
+                                 spaced)
+
+    def test_production_roots_falls_back_to_studio_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            studio = root / "Ulanzi Studio" / "UlanziDeck.exe"
+            studio.parent.mkdir()
+            studio.write_bytes(b"studio")
+            with patch.dict(os.environ, {
+                "APPDATA": str(root / "AppData"),
+                "LOCALAPPDATA": str(root / "LocalAppData"),
+                "ProgramFiles(x86)": str(root),
+            }):
+                self.assertEqual(profile_assistant.production_roots().studio_executable,
+                                 studio)
+
+    def test_production_roots_keeps_legacy_path_when_studio_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            expected = root / "UlanziDeck" / "UlanziDeck.exe"
+            with patch.dict(os.environ, {
+                "APPDATA": str(root / "AppData"),
+                "LOCALAPPDATA": str(root / "LocalAppData"),
+                "ProgramFiles(x86)": str(root),
+            }):
+                self.assertEqual(profile_assistant.production_roots().studio_executable,
+                                 expected)
+
     def run_request(self, fixture, operation="install", process_check=lambda _path: False,
                     sleeper=lambda _seconds: None, monotonic=lambda: 0.0,
                     relaunch=lambda _path: None, readback=None):
