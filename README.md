@@ -68,7 +68,7 @@ bundle can be produced without starting the bridge using
 
 ### Plugin installation
 
-- **Current release**: v1.7.1 is distributed as one plugin package with its supervised
+- **Current release**: v1.8.0 is distributed as one plugin package with its supervised
   companion bridge embedded; no separate companion installation is required.
 - **Ulanzi Community Store**: once published, search for *Media Control for D200*.
 - **Manual**: download `com.arkamax404.mediacontrold200.ulanziPlugin.zip` from the

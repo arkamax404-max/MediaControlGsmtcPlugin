@@ -1,0 +1,77 @@
+{
+  "Name": "Media Control for D200",
+  "Description": "在 Windows 上显示当前播放信息并控制媒体",
+  "Detail": "在 Ulanzi D200 上直接查看正在播放的内容并控制 Windows 音频。Now Playing 可显示封面、曲目信息、播放状态和进度，并支持为播放/暂停徽章和进度条设置强调色。你可以用四个按键拼出专辑封面马赛克，并可选择在每个拼块外角显示圆形操作徽章，使用会随状态变化的白色图标进行播放或音频控制；选择 None 可让拼块只用于显示。插件还提供中心屏幕的 Large Now Playing、专用播放控制键、圆形曲目进度，以及按键级的系统音量或当前应用音频控制。所有功能都在 Windows 本地运行，不需要云服务或账号。插件内置并自动管理配套桥接程序，无需单独安装 companion。",
+  "Actions": [
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.nowplaying",
+      "Name": "Now Playing",
+      "Tooltip": "显示当前封面、标题和艺术家"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.largeitem-nowplaying",
+      "Name": "Large Now Playing",
+      "Tooltip": "在中心屏幕显示封面、标题、艺术家、播放状态和进度"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-top-left",
+      "Name": "封面左上角",
+      "Tooltip": "显示当前封面的左上四分之一"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-top-right",
+      "Name": "封面右上角",
+      "Tooltip": "显示当前封面的右上四分之一"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-bottom-left",
+      "Name": "封面左下角",
+      "Tooltip": "显示当前封面的左下四分之一"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-bottom-right",
+      "Name": "封面右下角",
+      "Tooltip": "显示当前封面的右下四分之一"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.previous",
+      "Name": "上一首",
+      "Tooltip": "上一首曲目"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.toggle",
+      "Name": "播放/暂停",
+      "Tooltip": "切换播放或暂停"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.next",
+      "Name": "下一首",
+      "Tooltip": "下一首曲目"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.volume-up",
+      "Name": "提高音量",
+      "Tooltip": "将所选音频源提高 5%"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.volume-down",
+      "Name": "降低音量",
+      "Tooltip": "将所选音频源降低 5%"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.mute-toggle",
+      "Name": "静音切换",
+      "Tooltip": "切换所选音频源或系统音量的静音状态"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.progress",
+      "Name": "曲目进度",
+      "Tooltip": "显示圆形曲目进度和剩余时间"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.setup-large-display",
+      "Name": "设置 Large Display",
+      "Tooltip": "通过此页面检查并引导 Large Display 设置"
+    }
+  ]
+}

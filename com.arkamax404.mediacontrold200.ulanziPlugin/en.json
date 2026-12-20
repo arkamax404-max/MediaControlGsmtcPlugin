@@ -1,0 +1,84 @@
+{
+  "Name": "Media Control for D200",
+  "Description": "Local Windows now-playing display and media controls",
+  "Detail": "See what is playing and control Windows audio directly from your Ulanzi D200. Now Playing shows artwork, track details, playback state, and progress, with a configurable accent color for the play/pause badge and filled progress bar. Build a four-key artwork mosaic and optionally add circular action badges in each tile's outer corner, with white state-aware glyphs for transport or audio controls; choose None to keep a tile display-only. Use Large Now Playing on the center display, dedicated transport keys, circular track progress, and per-key controls for system volume or active application audio. Everything runs locally on Windows with no cloud service or account. The plugin includes and supervises its own embedded companion bridge, so no separate companion installation is required.",
+  "Actions": [
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.nowplaying",
+      "Name": "Now Playing",
+      "Tooltip": "Show the current cover, title, and artist"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.largeitem-nowplaying",
+      "Name": "Large Now Playing",
+      "Tooltip": "Show artwork, title, artist, playback state, and progress on the center display"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-top-left",
+      "Name": "Artwork Top Left",
+      "Tooltip": "Show the top-left quarter of the current artwork"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-top-right",
+      "Name": "Artwork Top Right",
+      "Tooltip": "Show the top-right quarter of the current artwork"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-bottom-left",
+      "Name": "Artwork Bottom Left",
+      "Tooltip": "Show the bottom-left quarter of the current artwork"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.artwork-bottom-right",
+      "Name": "Artwork Bottom Right",
+      "Tooltip": "Show the bottom-right quarter of the current artwork"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.previous",
+      "Name": "Previous",
+      "Tooltip": "Previous track"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.toggle",
+      "Name": "Play/Pause",
+      "Tooltip": "Toggle play or pause"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.next",
+      "Name": "Next",
+      "Tooltip": "Next track"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.volume-up",
+      "Name": "Volume Up",
+      "Tooltip": "Increase the selected audio source by 5%"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.volume-down",
+      "Name": "Volume Down",
+      "Tooltip": "Decrease the selected audio source by 5%"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.mute-toggle",
+      "Name": "Mute Toggle",
+      "Tooltip": "Toggle mute for a selected audio source or system volume"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.progress",
+      "Name": "Track Progress",
+      "Tooltip": "Show circular track progress and remaining time"
+    },
+    {
+      "UUID": "com.arkamax404.ulanzi.mediacontrol.setup-large-display",
+      "Name": "Setup Large Display",
+      "Tooltip": "Verify this page for guided Large Display setup"
+    }
+  ],
+  "Localization": {
+    "AudioSource": "Audio source",
+    "SystemVolume": "System volume",
+    "ActiveApplication": "Active application",
+    "AccentColor": "Accent color",
+    "None": "None"
+  }
+}
