@@ -108,7 +108,8 @@ def create_server(
                 return
             try:
                 target = payload.get("audio_target", "process:spotify.exe")
-                result = audio_commander(action, target)
+                device = payload.get("audio_device")
+                result = audio_commander(action, target, device)
             except ValueError:
                 self._json(400, {"ok": False, "status": "invalid_target"})
                 return

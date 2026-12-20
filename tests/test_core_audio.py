@@ -51,22 +51,28 @@ class FakeSession:
         self.muted = value
 
 
+class FakeDevice:
+    def __init__(self, device_id="dev0", label="Speakers", is_default=True,
+                 sessions=(), endpoint=None):
+        self.device_id = device_id
+        self.label = label
+        self.is_default = is_default
+        self.sessions = tuple(sessions)
+        self.endpoint = endpoint
+
+
 class FakeEnumerator:
-    def __init__(self, batches, master=None):
+    def __init__(self, batches):
         self.batches = list(batches)
-        self.master_session = master
         self.calls = 0
 
     @contextmanager
-    def sessions(self):
+    def devices(self):
         batch = self.batches[min(self.calls, len(self.batches) - 1)]
         self.calls += 1
         if isinstance(batch, Exception):
             raise batch
         yield batch
-
-    def master(self):
-        return self.master_session
 
 
 class ConcurrentReadSession(FakeSession):
@@ -110,11 +116,11 @@ class LockAwareEnumerator(FakeEnumerator):
         self.probe = probe
 
     @contextmanager
-    def sessions(self):
+    def devices(self):
         if not self.probe.active:
-            raise AssertionError("sessions enumerated outside transaction lock")
-        with super().sessions() as sessions:
-            yield sessions
+            raise AssertionError("devices enumerated outside transaction lock")
+        with super().devices() as devices:
+            yield devices
 
 
 class LockAwareCache(MediaStateCache):
@@ -152,7 +158,8 @@ class CoreAudioTests(unittest.TestCase):
         other = FakeSession("browser.exe", 0.8)
         invalid = FakeSession()
         invalid.fail_name = True
-        controller, cache, _ = self.controller([[other, invalid, spotify]])
+        controller, cache, _ = self.controller(
+            [[FakeDevice(sessions=[other, invalid, spotify])]])
 
         self.assertTrue(controller.refresh())
         state = cache.get()
@@ -165,8 +172,8 @@ class CoreAudioTests(unittest.TestCase):
         browser_two = FakeSession("browser.EXE", 0.5, muted=True)
         master = FakeSession("system", 0.8)
         cache = MediaStateCache()
-        enumerator = FakeEnumerator([[spotify, browser_one, browser_two]] * 4, master)
-        controller = CoreAudioController(cache, enumerator)
+        device = FakeDevice(sessions=[spotify, browser_one, browser_two], endpoint=master)
+        controller = CoreAudioController(cache, FakeEnumerator([[device]]))
 
         self.assertTrue(controller.refresh())
         self.assertEqual([(item.target, item.label) for item in cache.get().audio_sources], [
@@ -186,10 +193,82 @@ class CoreAudioTests(unittest.TestCase):
         self.assertTrue(master.muted)
         self.assertFalse(spotify.muted)
 
+    def test_lists_active_devices_and_scopes_sources_per_device(self):
+        speakers = FakeSession("system", 0.8)
+        spotify_speakers = FakeSession("Spotify.exe", 0.4)
+        headphones = FakeSession("system", 0.6)
+        browser_headphones = FakeSession("Browser.exe", 0.3)
+        device_a = FakeDevice("devA", "Speakers", True, [spotify_speakers], speakers)
+        device_b = FakeDevice("devB", "Headphones", False, [browser_headphones], headphones)
+        controller, cache, _ = self.controller([[device_a, device_b]])
+
+        self.assertTrue(controller.refresh())
+        state = cache.get()
+        self.assertEqual(
+            [(item.device, item.label, item.is_default) for item in state.audio_devices], [
+                ("devA", "Speakers", True),
+                ("devB", "Headphones", False),
+            ])
+        sources = [(item.device, item.target) for item in state.audio_sources]
+        self.assertIn(("devA", "system"), sources)
+        self.assertIn(("devA", "process:spotify.exe"), sources)
+        self.assertIn(("devB", "system"), sources)
+        self.assertIn(("devB", "process:browser.exe"), sources)
+
+    def test_command_targets_the_selected_device(self):
+        speakers = FakeSession("system", 0.8)
+        spotify_a = FakeSession("Spotify.exe", 0.4)
+        headphones = FakeSession("system", 0.6)
+        spotify_b = FakeSession("Spotify.exe", 0.9)
+        device_a = FakeDevice("devA", "Speakers", True, [spotify_a], speakers)
+        device_b = FakeDevice("devB", "Headphones", False, [spotify_b], headphones)
+        controller, _cache, _ = self.controller([[device_a, device_b]])
+
+        result = controller.command("volume-up", "process:spotify.exe", "devB")
+        self.assertTrue(result.ok)
+        self.assertEqual(spotify_a.volume, 0.4)
+        self.assertAlmostEqual(spotify_b.volume, 0.95)
+
+        system_b = controller.command("volume-down", "system", "devB")
+        self.assertTrue(system_b.ok)
+        self.assertAlmostEqual(headphones.volume, 0.55)
+        self.assertEqual(speakers.volume, 0.8)
+
+    def test_command_without_device_targets_the_default_device(self):
+        speakers = FakeSession("system", 0.8)
+        spotify = FakeSession("Spotify.exe", 0.4)
+        device = FakeDevice("devA", "Speakers", True, [spotify], speakers)
+        controller, _cache, _ = self.controller([[device]])
+
+        result = controller.command("volume-up", "process:spotify.exe")
+        self.assertTrue(result.ok)
+        self.assertEqual(spotify.volume, 0.45)
+        self.assertEqual(speakers.volume, 0.8)
+
+    def test_unknown_device_returns_no_audio(self):
+        spotify = FakeSession("Spotify.exe", 0.4)
+        device = FakeDevice("devA", "Speakers", True, [spotify])
+        controller, _cache, _ = self.controller([[device]])
+
+        result = controller.command("volume-up", "process:spotify.exe", "devB")
+        self.assertEqual(result.status, "no_audio")
+
+    def test_normalize_device_accepts_ids_and_rejects_paths_or_control_chars(self):
+        self.assertEqual(CoreAudioController.normalize_device(None), "")
+        self.assertEqual(CoreAudioController.normalize_device(""), "")
+        self.assertEqual(
+            CoreAudioController.normalize_device("{0.0.0.00000000}.{guid}"),
+            "{0.0.0.00000000}.{guid}")
+        self.assertIsNone(CoreAudioController.normalize_device("a/b"))
+        self.assertIsNone(CoreAudioController.normalize_device("a\\b"))
+        self.assertIsNone(CoreAudioController.normalize_device("a\x01b"))
+        self.assertIsNone(CoreAudioController.normalize_device(123))
+
     def test_refresh_holds_transaction_lock_until_state_is_published(self):
         probe = TransactionProbe()
         cache = LockAwareCache(probe)
-        enumerator = LockAwareEnumerator([[FakeSession(volume=0.4)]], probe)
+        device = FakeDevice(sessions=[FakeSession(volume=0.4)])
+        enumerator = LockAwareEnumerator([[device]], probe)
         controller = CoreAudioController(cache, enumerator)
         controller._transaction_lock = probe
 
@@ -200,7 +279,7 @@ class CoreAudioTests(unittest.TestCase):
     def test_adjusts_each_session_once_by_five_percent_clamps_and_does_not_touch_mute(self):
         low = FakeSession(volume=0.02, muted=True)
         high = FakeSession(volume=0.98, muted=False)
-        controller, _cache, enumerator = self.controller([[low, high]] * 3)
+        controller, _cache, enumerator = self.controller([[FakeDevice(sessions=[low, high])]])
 
         down = controller.command("volume-down")
         self.assertEqual((low.volume, high.volume), (0.0, 0.9299999999999999))
@@ -219,7 +298,7 @@ class CoreAudioTests(unittest.TestCase):
     def test_mute_toggle_mutes_all_if_any_unmuted_then_unmutes_if_all_muted(self):
         first = FakeSession(muted=True)
         second = FakeSession(muted=False)
-        controller, cache, _ = self.controller([[first, second]] * 2)
+        controller, cache, _ = self.controller([[FakeDevice(sessions=[first, second])]])
 
         muted = controller.command("mute-toggle")
         self.assertTrue(muted.ok)
@@ -232,7 +311,7 @@ class CoreAudioTests(unittest.TestCase):
 
     def test_concurrent_volume_up_commands_apply_both_increments(self):
         session = ConcurrentReadSession(volume=0.5)
-        controller, _cache, _ = self.controller([[session]] * 2)
+        controller, _cache, _ = self.controller([[FakeDevice(sessions=[session])]])
 
         results = self.run_concurrently(lambda: controller.command("volume-up"))
 
@@ -244,7 +323,7 @@ class CoreAudioTests(unittest.TestCase):
 
     def test_concurrent_mute_toggles_restore_original_state(self):
         session = ConcurrentReadSession(muted=False)
-        controller, _cache, _ = self.controller([[session]] * 2)
+        controller, _cache, _ = self.controller([[FakeDevice(sessions=[session])]])
 
         results = self.run_concurrently(lambda: controller.command("mute-toggle"))
 
@@ -255,9 +334,10 @@ class CoreAudioTests(unittest.TestCase):
         self.assertEqual(sorted(result.state["is_muted"] for result in results), [False, True])
 
     def test_reports_mixed_multi_session_state(self):
-        controller, cache, _ = self.controller(
-            [[FakeSession(volume=0.4, muted=True), FakeSession(volume=0.6, muted=False)]]
-        )
+        controller, cache, _ = self.controller([[
+            FakeDevice(sessions=[FakeSession(volume=0.4, muted=True),
+                                 FakeSession(volume=0.6, muted=False)])
+        ]])
         controller.refresh()
         state = cache.get()
         self.assertTrue(state.audio_available)
@@ -267,7 +347,7 @@ class CoreAudioTests(unittest.TestCase):
         self.assertEqual(state.audio_session_count, 2)
 
     def test_absence_returns_no_audio_and_clears_only_audio_state(self):
-        controller, cache, _ = self.controller([[]])
+        controller, cache, _ = self.controller([[FakeDevice()]])
         cache.update({"available": True, "title": "Track"})
         result = controller.command("volume-up")
         self.assertEqual(result.status, "no_audio")
@@ -278,7 +358,7 @@ class CoreAudioTests(unittest.TestCase):
         applied = FakeSession(volume=0.5)
         failed = FakeSession(volume=0.5)
         failed.fail_set_volume = True
-        controller, cache, _ = self.controller([[applied, failed]])
+        controller, cache, _ = self.controller([[FakeDevice(sessions=[applied, failed])]])
 
         result = controller.command("volume-up")
         self.assertEqual(result.status, "partial_failure")
@@ -289,7 +369,8 @@ class CoreAudioTests(unittest.TestCase):
         self.assertTrue(cache.get().audio_available)
 
     def test_total_enumeration_failure_returns_failed(self):
-        controller, cache, _ = self.controller([[FakeSession()], RuntimeError("COM")])
+        controller, cache, _ = self.controller(
+            [[FakeDevice(sessions=[FakeSession()])], RuntimeError("COM")])
         controller.refresh()
         result = controller.command("volume-down")
         self.assertEqual(result.status, "failed")
@@ -299,7 +380,7 @@ class CoreAudioTests(unittest.TestCase):
         healthy = FakeSession(muted=False)
         vanished = FakeSession(muted=False)
         vanished.fail_get_mute = True
-        controller, _cache, _ = self.controller([[healthy, vanished]])
+        controller, _cache, _ = self.controller([[FakeDevice(sessions=[healthy, vanished])]])
         result = controller.command("mute-toggle")
         self.assertEqual(result.status, "failed")
         self.assertEqual(healthy.mute_sets, [])

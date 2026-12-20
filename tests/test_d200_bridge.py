@@ -842,8 +842,8 @@ class ServerTests(unittest.TestCase):
             self.commands.append(action)
             return True
 
-        def audio_commander(action, _target):
-            self.audio_targets.append((action, _target))
+        def audio_commander(action, _target, _device):
+            self.audio_targets.append((action, _target, _device))
             if action == "volume-up":
                 return AudioCommandResult(
                     "ok", 1, 0,
@@ -940,9 +940,17 @@ class ServerTests(unittest.TestCase):
         with self.open(request):
             pass
         self.assertEqual(self.audio_targets[-2:], [
-            ("mute-toggle", "system"),
-            ("volume-up", "system"),
+            ("mute-toggle", "system", None),
+            ("volume-up", "system", None),
         ])
+
+        request = Request(f"{self.base_url}/command/volume-up",
+                          data=b'{"audio_target":"system","audio_device":"{0.0.0.00000000}.{dev}"}',
+                          method="POST")
+        with self.open(request):
+            pass
+        self.assertEqual(self.audio_targets[-1],
+                         ("volume-up", "system", "{0.0.0.00000000}.{dev}"))
 
         request = Request(f"{self.base_url}/state", method="PUT")
         with self.assertRaises(HTTPError) as error:

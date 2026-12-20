@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 MAX_TEXT_LENGTH = 160
 ARTWORK_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MAX_AUDIO_SOURCES = 64
+MAX_AUDIO_DEVICES = 16
 
 
 def _text(value):
@@ -22,6 +23,7 @@ def _artwork_id(value):
 
 @dataclass(frozen=True)
 class AudioSourceState:
+    device: str
     target: str
     label: str
     volume_percent: int
@@ -31,12 +33,27 @@ class AudioSourceState:
 
     def public(self):
         return {
+            "device": self.device,
             "target": self.target,
             "label": self.label,
             "volume_percent": self.volume_percent,
             "is_muted": self.is_muted,
             "session_count": self.session_count,
             "mixed": self.mixed,
+        }
+
+
+@dataclass(frozen=True)
+class AudioDeviceState:
+    device: str
+    label: str
+    is_default: bool
+
+    def public(self):
+        return {
+            "device": self.device,
+            "label": self.label,
+            "is_default": self.is_default,
         }
 
 
@@ -59,6 +76,7 @@ class MediaState:
     audio_session_count: int = 0
     audio_mixed: bool = False
     audio_sources: tuple[AudioSourceState, ...] = ()
+    audio_devices: tuple[AudioDeviceState, ...] = ()
     revision: int = 0
     updated_at: str = ""
 
@@ -81,6 +99,7 @@ class MediaState:
             "audio_session_count": self.audio_session_count,
             "audio_mixed": self.audio_mixed,
             "audio_sources": [source.public() for source in self.audio_sources],
+            "audio_devices": [device.public() for device in self.audio_devices],
             "revision": self.revision,
             "updated_at": self.updated_at,
         }
@@ -140,17 +159,38 @@ def normalize_audio_sources(raw):
         target = item.get("target")
         label = _text(item.get("label"))
         volume = item.get("volume_percent")
+        device = item.get("device")
         if (not isinstance(target, str) or not target or not label
-                or not isinstance(volume, int) or isinstance(volume, bool)):
+                or not isinstance(volume, int) or isinstance(volume, bool)
+                or not (device is None or isinstance(device, str))):
             continue
         sources.append(AudioSourceState(
-            target[:160], label, max(0, min(100, volume)),
+            (device or "")[:256], target[:160], label, max(0, min(100, volume)),
             item.get("is_muted") is True,
             max(0, int(item.get("session_count", 0)))
             if isinstance(item.get("session_count", 0), int) else 0,
             item.get("mixed") is True,
         ))
     return tuple(sources)
+
+
+def normalize_audio_devices(raw):
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    devices = []
+    seen = set()
+    for item in raw[:MAX_AUDIO_DEVICES]:
+        if not isinstance(item, dict):
+            continue
+        device = item.get("device")
+        label = _text(item.get("label"))
+        if not isinstance(device, str) or not device or not label or device in seen:
+            continue
+        seen.add(device)
+        devices.append(AudioDeviceState(
+            device[:256], label, item.get("is_default") is True,
+        ))
+    return tuple(devices)
 
 
 class MediaStateCache:
@@ -179,6 +219,7 @@ class MediaStateCache:
                 audio_session_count=self._state.audio_session_count,
                 audio_mixed=self._state.audio_mixed,
                 audio_sources=self._state.audio_sources,
+                audio_devices=self._state.audio_devices,
             )
             return self._replace(candidate)
 
@@ -204,6 +245,7 @@ class MediaStateCache:
                 else 0,
                 audio_mixed=bool(raw.get("audio_mixed")) if available else False,
                 audio_sources=normalize_audio_sources(raw.get("audio_sources")),
+                audio_devices=normalize_audio_devices(raw.get("audio_devices")),
             )
             return self._replace(candidate)
 

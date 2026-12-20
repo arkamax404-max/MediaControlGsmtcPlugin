@@ -7,7 +7,9 @@ from typing import Callable, Protocol
 VOLUME_STEP = 0.05
 DEFAULT_AUDIO_TARGET = "process:spotify.exe"
 SYSTEM_AUDIO_TARGET = "system"
+DEFAULT_AUDIO_DEVICE = ""
 MAX_AUDIO_SOURCES = 64
+MAX_AUDIO_DEVICES = 16
 
 
 class AudioSession(Protocol):
@@ -23,8 +25,18 @@ class AudioSession(Protocol):
     def set_mute(self, value: bool) -> None: ...
 
 
-class SessionEnumerator(Protocol):
-    def sessions(self): ...
+class AudioEndpoint(Protocol):
+    def get_volume(self) -> float: ...
+
+    def set_volume(self, value: float) -> None: ...
+
+    def get_mute(self) -> bool: ...
+
+    def set_mute(self, value: bool) -> None: ...
+
+
+class DeviceEnumerator(Protocol):
+    def devices(self): ...
 
 
 class _PycawSession:
@@ -69,26 +81,69 @@ class _PycawEndpoint:
         self._endpoint.SetMute(bool(value), None)
 
 
-class PycawSessionEnumerator:
-    """Enumerates sessions on pycaw's default render endpoint."""
+@dataclass(frozen=True)
+class AudioDeviceSnapshot:
+    device_id: str
+    label: str
+    is_default: bool
+    endpoint: AudioEndpoint | None
+    sessions: tuple
+
+
+class PycawDeviceEnumerator:
+    """Enumerates active render devices and their audio sessions."""
 
     @contextmanager
-    def sessions(self):
+    def devices(self):
         import comtypes
         import psutil
-        from pycaw.pycaw import AudioUtilities
+        from pycaw.pycaw import (AudioSession, AudioUtilities, DEVICE_STATE,
+                                 EDataFlow, IAudioSessionControl2)
 
         comtypes.CoInitialize()
         try:
-            yield [_PycawSession(session, psutil) for session in AudioUtilities.GetAllSessions()]
+            default_id = None
+            try:
+                default_id = str(AudioUtilities.GetSpeakers().id)
+            except Exception:
+                pass
+            snapshots = []
+            for device in AudioUtilities.GetAllDevices(
+                    EDataFlow.eRender.value, DEVICE_STATE.ACTIVE.value):
+                try:
+                    endpoint = _PycawEndpoint(device.EndpointVolume)
+                except Exception:
+                    endpoint = None
+                try:
+                    sessions = self._sessions(
+                        device, psutil, AudioSession, IAudioSessionControl2)
+                except Exception:
+                    sessions = ()
+                snapshots.append(AudioDeviceSnapshot(
+                    str(device.id),
+                    str(device.FriendlyName or ""),
+                    str(device.id) == default_id,
+                    endpoint,
+                    tuple(sessions),
+                ))
+            yield snapshots
         finally:
             comtypes.CoUninitialize()
 
     @staticmethod
-    def master():
-        from pycaw.pycaw import AudioUtilities
-
-        return _PycawEndpoint(AudioUtilities.GetSpeakers().EndpointVolume)
+    def _sessions(device, psutil, AudioSession, IAudioSessionControl2):
+        manager = device.AudioSessionManager
+        session_enumerator = manager.GetSessionEnumerator()
+        count = session_enumerator.GetCount()
+        sessions = []
+        for index in range(count):
+            control = session_enumerator.GetSession(index)
+            if control is None:
+                continue
+            control2 = control.QueryInterface(IAudioSessionControl2)
+            if control2 is not None:
+                sessions.append(_PycawSession(AudioSession(control2), psutil))
+        return sessions
 
 
 @dataclass(frozen=True)
@@ -115,7 +170,7 @@ class AudioCommandResult:
 class CoreAudioController:
     def __init__(self, cache, enumerator=None):
         self.cache = cache
-        self._enumerator = enumerator or PycawSessionEnumerator()
+        self._enumerator = enumerator or PycawDeviceEnumerator()
         self._transaction_lock = Lock()
 
     def refresh(self):
@@ -124,18 +179,17 @@ class CoreAudioController:
 
     def _refresh_locked(self):
         try:
-            with self._enumerator.sessions() as sessions:
-                groups = self._session_groups(sessions)
-                spotify = groups.get(DEFAULT_AUDIO_TARGET, [])
+            with self._enumerator.devices() as devices:
+                spotify = self._default_device_sessions(devices)
                 state, failures = self._read_state(spotify)
-                state["audio_sources"] = self._source_states(groups, self._master())
+                self._attach_device_inventory(state, devices)
         except Exception:
             self.cache.audio_unavailable()
             return False
         self.cache.update_audio(state)
         return bool(spotify) and failures == 0
 
-    def command(self, action, audio_target=DEFAULT_AUDIO_TARGET):
+    def command(self, action, audio_target=DEFAULT_AUDIO_TARGET, audio_device=None):
         methods: dict[str, Callable] = {
             "volume-up": lambda sessions: self._adjust_volume(sessions, VOLUME_STEP),
             "volume-down": lambda sessions: self._adjust_volume(sessions, -VOLUME_STEP),
@@ -147,27 +201,32 @@ class CoreAudioController:
         target = self.normalize_target(audio_target)
         if target is None:
             raise ValueError("Unsupported audio target")
+        device = self.normalize_device(audio_device)
+        if device is None:
+            raise ValueError("Unsupported audio device")
 
         with self._transaction_lock:
-            return self._command_locked(operation, target)
+            return self._command_locked(operation, target, device)
 
-    def _command_locked(self, operation, target):
+    def _command_locked(self, operation, target, device):
         try:
-            with self._enumerator.sessions() as sessions:
-                groups = self._session_groups(sessions)
-                master = self._master()
-                selected = [master] if target == SYSTEM_AUDIO_TARGET and master else groups.get(target, [])
+            with self._enumerator.devices() as devices:
+                selected_device = self._select_device(devices, device)
+                selected = (self._selected_sessions(selected_device, target)
+                            if selected_device is not None else [])
                 if not selected:
-                    state = self._unavailable_state()
-                    default, _failures = self._read_state(groups.get(DEFAULT_AUDIO_TARGET, []))
-                    default["audio_sources"] = self._source_states(groups, master)
+                    default_sessions = self._default_device_sessions(devices)
+                    default, _default_failures = self._read_state(default_sessions)
+                    self._attach_device_inventory(default, devices)
                     self.cache.update_audio(default)
-                    return AudioCommandResult("no_audio", 0, 0, state)
+                    return AudioCommandResult("no_audio", 0, 0,
+                                              self._unavailable_state())
                 applied, failures = operation(selected)
                 state, read_failures = self._read_state(selected)
                 failures += read_failures
-                default, _default_failures = self._read_state(groups.get(DEFAULT_AUDIO_TARGET, []))
-                default["audio_sources"] = self._source_states(groups, master)
+                default_sessions = self._default_device_sessions(devices)
+                default, _default_failures = self._read_state(default_sessions)
+                self._attach_device_inventory(default, devices)
         except Exception:
             self.cache.audio_unavailable()
             return AudioCommandResult("failed", 0, 1, self._unavailable_state())
@@ -182,12 +241,33 @@ class CoreAudioController:
     def stop(self):
         self.cache.audio_unavailable()
 
-    def _master(self):
-        factory = getattr(self._enumerator, "master", None)
-        try:
-            return factory() if callable(factory) else None
-        except Exception:
+    @classmethod
+    def _default_device(cls, devices):
+        if not devices:
             return None
+        return next((device for device in devices if device.is_default), devices[0])
+
+    @classmethod
+    def _select_device(cls, devices, device_id):
+        if not devices:
+            return None
+        if not device_id:
+            return cls._default_device(devices)
+        return next((device for device in devices if device.device_id == device_id), None)
+
+    @classmethod
+    def _default_device_sessions(cls, devices):
+        device = cls._default_device(devices)
+        if device is None:
+            return []
+        return cls._session_groups(device.sessions).get(DEFAULT_AUDIO_TARGET, [])
+
+    @classmethod
+    def _selected_sessions(cls, device, target):
+        if target == SYSTEM_AUDIO_TARGET:
+            return [device.endpoint] if device.endpoint is not None else []
+        groups = cls._session_groups(device.sessions)
+        return groups.get(target, [])
 
     @staticmethod
     def normalize_target(value):
@@ -200,6 +280,18 @@ class CoreAudioController:
                 or "/" in process or "\\" in process):
             return None
         return "process:" + process
+
+    @staticmethod
+    def normalize_device(value):
+        if value is None or value == "":
+            return DEFAULT_AUDIO_DEVICE
+        if not isinstance(value, str):
+            return None
+        device = value.strip()
+        if (not device or len(device) > 256 or "/" in device or "\\" in device
+                or any(ord(char) < 32 for char in device)):
+            return None
+        return device
 
     @classmethod
     def _session_groups(cls, sessions):
@@ -214,28 +306,53 @@ class CoreAudioController:
         return groups
 
     @classmethod
-    def _source_states(cls, groups, master):
+    def _attach_device_inventory(cls, state, devices):
+        state["audio_devices"] = cls._device_states(devices)
+        state["audio_sources"] = cls._source_states(devices)
+
+    @classmethod
+    def _device_states(cls, devices):
+        result = []
+        for device in devices[:MAX_AUDIO_DEVICES]:
+            label = (device.label or "").strip()
+            if not label or not device.device_id:
+                continue
+            result.append({
+                "device": device.device_id,
+                "label": label,
+                "is_default": bool(device.is_default),
+            })
+        return result
+
+    @classmethod
+    def _source_states(cls, devices):
         sources = []
-        if master is not None:
-            state, failures = cls._read_state([master])
-            if state["audio_available"] and failures == 0:
-                sources.append(cls._source_payload(SYSTEM_AUDIO_TARGET, "System volume", state))
-        ordered = sorted(groups.items(), key=lambda item: (item[0] != DEFAULT_AUDIO_TARGET,
-                                                            item[0]))
-        for target, sessions in ordered:
+        for device in devices:
             if len(sources) >= MAX_AUDIO_SOURCES:
                 break
-            state, failures = cls._read_state(sessions)
-            if not state["audio_available"] or failures:
-                continue
-            process = target[8:]
-            label = process[:-4] if process.endswith(".exe") else process
-            sources.append(cls._source_payload(target, label, state))
+            groups = cls._session_groups(device.sessions)
+            if device.endpoint is not None:
+                state, failures = cls._read_state([device.endpoint])
+                if state["audio_available"] and failures == 0:
+                    sources.append(cls._source_payload(
+                        device.device_id, SYSTEM_AUDIO_TARGET, "System volume", state))
+            ordered = sorted(groups.items(),
+                             key=lambda item: (item[0] != DEFAULT_AUDIO_TARGET, item[0]))
+            for target, sessions in ordered:
+                if len(sources) >= MAX_AUDIO_SOURCES:
+                    break
+                state, failures = cls._read_state(sessions)
+                if not state["audio_available"] or failures:
+                    continue
+                process = target[8:]
+                label = process[:-4] if process.endswith(".exe") else process
+                sources.append(cls._source_payload(device.device_id, target, label, state))
         return sources
 
     @staticmethod
-    def _source_payload(target, label, state):
+    def _source_payload(device, target, label, state):
         return {
+            "device": device,
             "target": target,
             "label": label,
             "volume_percent": state["volume_percent"],
